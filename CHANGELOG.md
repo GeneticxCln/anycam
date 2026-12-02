@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.9.1 - 2026-12-02
+
+- **PipeWire virtual camera & libwebrtc compatibility:**
+  - Disabled `pipewiresink`'s `use-bufferpool` (guarded via `find_property("use-bufferpool")` for PipeWire 1.0 compatibility on Ubuntu 24.04) and set `async=False`, eliminating the CPU `pipewirepool0` startup deadlock and `SPA_PARAM_BUFFERS` size-0 negotiation races with libwebrtc clients (Firefox, Chrome, Discord, Vesktop) with zero measurable GPU CPU or latency overhead at `1920×1080@60`.
+  - Added explicit `pixel-aspect-ratio=1/1` to `VcamOutput.sink_caps` and `node.nick` to `pipewire_stream_properties()`.
+  - Added a timeout-based CPU PipeWire deadlock regression test (`test_pipewire_camera_starts_cleanly_on_cpu_conversion`) verifying startup and live `pipewiresrc` frame delivery within 5 s.
+  - Documented `Both` (`v4l2loopback` + PipeWire), Wayland vs X11, Flatpak/Snap portal camera notes, the full `vesktop --disable-features=WebRtcPipeWireCamera` workaround, and live Chrome 158 / Firefox 161 `1920×1080@60` browser-constraint evidence in `README.md`, `docs/MANUAL.md`, and `docs/EVIDENCE.md`.
+- **Latency benchmark portability (`bench.py`):**
+  - Replaced pad-probe buffer mutation in `run_latency_bench()` with a full-frame procedural stamped source so `anycam bench` works identically across GStreamer 1.24 / Ubuntu 24.04 (without `PadProbeInfo.set_buffer`) and GStreamer 1.28.
+
 ## 1.9.0 - 2026-12-02
 
 - **Text & Broadcast Widgets Studio:**
