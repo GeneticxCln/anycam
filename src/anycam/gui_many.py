@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QStatusBar,
     QScrollArea,
     QTabWidget,
@@ -42,7 +43,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import config
-from .ui import startup
+from .ui import startup, theme
+from .ui.studio_widgets import LedMeterWidget, studio_icon
 from .gui import (
     AnyCamWindow, PreviewWidget, _register_freeze_dump, claim_gui_instance,
     serve_instance_requests,
@@ -51,15 +53,18 @@ from .layouts import GRID_KINDS, LAYOUT_PRESETS, layout_preset
 from .model import Layer, Project, Scene, empty_project, new_id
 
 
-def _layout_pixmap(preset, width: int = 72, height: int = 42) -> QPixmap:
+def _layout_pixmap(preset, width: int = 72, height: int = 42, *,
+                   accent: str | None = None, bg: str = "#0b0d12",
+                   secondary: str = "#334155") -> QPixmap:
     """Draw a tiny preview of a layout: the slot rectangles."""
+    active_accent = accent or theme.current_personality().accent
     pixmap = QPixmap(width, height)
-    pixmap.fill(QColor("#0b0d10"))
+    pixmap.fill(QColor(bg))
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
     for index, (x, y, w, h) in enumerate(preset.boxes):
-        painter.setBrush(QColor("#5eead4") if index == 0 else QColor("#31424c"))
+        painter.setBrush(QColor(active_accent) if index == 0 else QColor(secondary))
         painter.drawRoundedRect(
             QRectF(x * width + 2, y * height + 2,
                    max(2.0, w * width - 4), max(2.0, h * height - 4)), 3, 3)
@@ -67,15 +72,17 @@ def _layout_pixmap(preset, width: int = 72, height: int = 42) -> QPixmap:
     return pixmap
 
 
-def _scene_pixmap(scene, width: int = 84, height: int = 48) -> QPixmap:
+def _scene_pixmap(scene, width: int = 84, height: int = 48, *,
+                  accent: str | None = None, bg: str = "#0b0d12") -> QPixmap:
     """Composition thumbnail for a preset: its boxes, coloured by kind."""
+    active_accent = accent or theme.current_personality().accent
     pixmap = QPixmap(width, height)
-    pixmap.fill(QColor("#0b0d10"))
+    pixmap.fill(QColor(bg))
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
     palette = {
-        "camera": QColor("#5eead4"),
+        "camera": QColor(active_accent),
         "screen": QColor("#7aa2f7"),
         "network": QColor("#f6c177"),
         "phone": QColor("#f6c177"),
@@ -141,12 +148,20 @@ class ManyCamWindow(AnyCamWindow):
         root = QWidget()
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(8, 6, 8, 6)
-        outer.setSpacing(6)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        # ---- top bar -------------------------------------------------------
-        header = QHBoxLayout()
+        active_theme = getattr(self, "_personality", None) or theme.current_personality()
+        self._studio_icon_targets: list[tuple[QPushButton, str, int, str]] = []
+
+        # ---- 1. Top Command Bar (full width) -------------------------------
+        topbar = QFrame()
+        topbar.setObjectName("topBar")
+        topbar.setFixedHeight(52)
+        header = QHBoxLayout(topbar)
+        header.setContentsMargins(12, 6, 12, 6)
         header.setSpacing(8)
+
         logo_path = config.assets_dir() / "anycam-logo.png"
         if logo_path.exists():
             logo = QLabel()
@@ -157,15 +172,7 @@ class ManyCamWindow(AnyCamWindow):
         title = QLabel("AnyCam")
         title.setObjectName("title")
         header.addWidget(title)
-        header.addStretch(1)
-        self.scene_combo = QComboBox()
-        self.scene_combo.setVisible(False)
-        header.addWidget(self.scene_combo)
-        self._build_studio_controls(header)
-        self.settings_button = QPushButton("Settings")
-        self.settings_button.setToolTip("Sources, audio, playlist and output")
-        self.settings_button.clicked.connect(lambda: self._open_settings())
-        header.addWidget(self.settings_button)
+
         self.project_button = QPushButton("Project")
         self.project_button.setToolTip("Open, save as, import and export")
         project_menu = QMenu(self.project_button)
@@ -177,13 +184,144 @@ class ManyCamWindow(AnyCamWindow):
             project_menu.addAction(label, handler)
         self.project_button.setMenu(project_menu)
         header.addWidget(self.project_button)
+
+        self.scene_combo = QComboBox()
+        self.scene_combo.setVisible(False)
+        header.addWidget(self.scene_combo)
+        self._build_studio_controls(header)
+
         self.status_chip = QLabel("STOPPED")
-        self.status_chip.setObjectName("accent")
+        self.status_chip.setObjectName("statusChip")
         header.addWidget(self.status_chip)
-        outer.addLayout(header)
+
+        header.addStretch(1)
+
+        self._syncing_format = False
+        self._format_sizes = [(1280, 720), (1920, 1080),
+                              (2560, 1440), (3840, 2160)]
+        self.resolution_combo = QComboBox()
+        for index, (width, height) in enumerate(self._format_sizes):
+            self.resolution_combo.addItem(f"{width}×{height}", index)
+        self.fps_combo = QComboBox()
+        for rate in (30, 60):
+            self.fps_combo.addItem(f"{rate} fps", rate)
+        self._sync_output_controls()
+        header.addWidget(self.resolution_combo)
+        header.addWidget(self.fps_combo)
+        self.resolution_combo.currentIndexChanged.connect(self._format_changed)
+        self.fps_combo.currentIndexChanged.connect(self._format_changed)
+
+        self.start_button = QPushButton("Start preview")
+        self.start_button.setObjectName("primary")
+        self.start_button.clicked.connect(self.toggle_engine)
+        header.addWidget(self.start_button)
+
+        self.vcam_button = QPushButton("Virtual cam")
+        self.vcam_button.setObjectName("vcamPill")
+        self.vcam_button.setProperty("active", "false")
+        self.vcam_button.clicked.connect(self.toggle_vcam)
+        header.addWidget(self.vcam_button)
+
+        self.record_button = QPushButton("Record")
+        self.record_button.setObjectName("recordBtn")
+        self.record_button.setProperty("active", "false")
+        self.record_button.clicked.connect(self.toggle_record)
+        header.addWidget(self.record_button)
+
+        self.topbar_live_button = QPushButton("Go Live")
+        self.topbar_live_button.setObjectName("liveCta")
+        self.topbar_live_button.setToolTip("Start or stop live streaming (Settings → Stream)")
+        self.topbar_live_button.clicked.connect(self.toggle_live)
+        header.addWidget(self.topbar_live_button)
+
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setToolTip("Sources, audio, playlist and output")
+        self.settings_button.clicked.connect(lambda: self._open_settings())
+        self._register_studio_icon(self.settings_button, "settings", 16, "text")
+        header.addWidget(self.settings_button)
+
+        outer.addWidget(topbar)
 
         self.scene_combo.currentIndexChanged.connect(self._scene_changed)
         self._refresh_scenes()
+
+        # ---- 2. Main Workspace: Left Icon Rail + Studio Content ------------
+        workspace = QHBoxLayout()
+        workspace.setContentsMargins(0, 0, 0, 0)
+        workspace.setSpacing(0)
+        outer.addLayout(workspace, 1)
+
+        # ---- 2a. Slim Left Icon Rail (54px) --------------------------------
+        rail = QFrame()
+        rail.setObjectName("iconRail")
+        rail.setFixedWidth(54)
+        rail_layout = QVBoxLayout(rail)
+        rail_layout.setContentsMargins(5, 10, 5, 10)
+        rail_layout.setSpacing(6)
+
+        self._rail_group = QButtonGroup(rail)
+        self._rail_group.setExclusive(True)
+        self._rail_tab_buttons: list[QPushButton] = []
+        for idx, (icon_name, tip) in enumerate((
+            ("layouts", "Layouts"),
+            ("effects", "Effects"),
+            ("stage", "Stage backgrounds"),
+            ("scenes", "Scenes & transitions"),
+        )):
+            btn = QPushButton()
+            btn.setObjectName("railBtn")
+            btn.setCheckable(True)
+            btn.setFixedSize(42, 40)
+            btn.setToolTip(tip)
+            btn.setAccessibleName(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._register_studio_icon(btn, icon_name, 20, "rail")
+            self._rail_group.addButton(btn, idx)
+            self._rail_tab_buttons.append(btn)
+            rail_layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        rail_sep = QFrame()
+        rail_sep.setFrameShape(QFrame.Shape.HLine)
+        rail_sep.setFixedHeight(1)
+        rail_sep.setStyleSheet(f"background: {active_theme.border}; border: none;")
+        self._rail_sep = rail_sep
+        rail_layout.addSpacing(2)
+        rail_layout.addWidget(rail_sep)
+        rail_layout.addSpacing(2)
+
+        def _rail_action(icon_name: str, tip: str, callback, *, checkable: bool = False) -> QPushButton:
+            btn = QPushButton()
+            btn.setObjectName("railBtn")
+            btn.setCheckable(checkable)
+            btn.setFixedSize(42, 40)
+            btn.setToolTip(tip)
+            btn.setAccessibleName(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._register_studio_icon(btn, icon_name, 20, "rail")
+            btn.clicked.connect(callback)
+            rail_layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
+            return btn
+
+        self.rail_sources_btn = _rail_action("sources", "Sources & layers (Settings)", lambda: self._open_settings(0))
+        self.rail_audio_btn = _rail_action("audio", "Audio settings & mixer", lambda: self._open_settings(1))
+        self.rail_draw_btn = _rail_action("draw", "Toggle whiteboard drawing", self._rail_toggle_draw, checkable=True)
+        self.rail_phone_btn = _rail_action("phone", "Add phone camera (QR code)", lambda: self.add_layer("phone"))
+
+        rail_layout.addStretch(1)
+        self.rail_settings_btn = _rail_action("settings", "All settings", lambda: self._open_settings())
+        workspace.addWidget(rail)
+
+        # ---- 2b. Studio Content (Center Stage + Bottom Dock | Right Inspector)
+        content = QWidget()
+        content_layout = QHBoxLayout(content)
+        content_layout.setContentsMargins(10, 10, 10, 10)
+        content_layout.setSpacing(10)
+        workspace.addWidget(content, 1)
+
+        center_col = QVBoxLayout()
+        center_col.setContentsMargins(0, 0, 0, 0)
+        center_col.setSpacing(10)
+        content_layout.addLayout(center_col, 3)
 
         # Shown when an application opened the loopback node before AnyCam
         # was feeding it: that open fails and only the application can retry.
@@ -199,40 +337,28 @@ class ManyCamWindow(AnyCamWindow):
         hint_row.setContentsMargins(0, 0, 0, 0)
         hint_row.addWidget(self.vcam_hint, 1)
         hint_row.addWidget(self.vcam_dismiss, 0)
-        outer.addLayout(hint_row)
+        center_col.addLayout(hint_row)
 
-        # ---- main area: program monitor (left) + side panel (right) -------
-        body = QHBoxLayout()
-        body.setSpacing(6)
-        outer.addLayout(body, 1)
-
+        # ---- Center Hero Monitor Card --------------------------------------
         preview_panel = QFrame()
-        preview_panel.setObjectName("panel")
+        preview_panel.setObjectName("monitorCard")
         preview_layout = QVBoxLayout(preview_panel)
-        preview_layout.setContentsMargins(6, 6, 6, 6)
+        preview_layout.setContentsMargins(10, 8, 10, 8)
+        preview_layout.setSpacing(6)
 
         monitor_header = QHBoxLayout()
-        program = QLabel("Program")
-        program.setObjectName("muted")
+        monitor_header.setContentsMargins(2, 0, 2, 0)
+        program = QLabel("●  PROGRAM")
+        program.setObjectName("programBadge")
         monitor_header.addWidget(program)
         monitor_header.addStretch(1)
-        self._syncing_format = False
-        self._format_sizes = [(1280, 720), (1920, 1080),
-                              (2560, 1440), (3840, 2160)]
-        self.resolution_combo = QComboBox()
-        for index, (width, height) in enumerate(self._format_sizes):
-            self.resolution_combo.addItem(f"{width}×{height}", index)
-        self.fps_combo = QComboBox()
-        for rate in (30, 60):
-            self.fps_combo.addItem(f"{rate} fps", rate)
-        self._sync_output_controls()
-        monitor_header.addWidget(self.resolution_combo)
-        monitor_header.addWidget(self.fps_combo)
-        self.resolution_combo.currentIndexChanged.connect(self._format_changed)
-        self.fps_combo.currentIndexChanged.connect(self._format_changed)
+        self.stats_label = QLabel("idle")
+        self.stats_label.setObjectName("muted")
+        monitor_header.addWidget(self.stats_label)
         preview_layout.addLayout(monitor_header)
 
         self.preview = PreviewWidget()
+        self.preview.setMinimumSize(400, 225)
         self.preview.set_snap_enabled(self.project.editor.snap_enabled)
         self.preview.set_snap_threshold(self.project.editor.snap_px)
         self.preview.set_scene(self.scene)
@@ -266,72 +392,152 @@ class ManyCamWindow(AnyCamWindow):
 
         monitors_row = QHBoxLayout()
         monitors_row.setContentsMargins(0, 0, 0, 0)
-        monitors_row.setSpacing(6)
+        monitors_row.setSpacing(8)
         monitors_row.addWidget(self.studio_preview_panel, 1)
         monitors_row.addWidget(self.preview, 1)
         preview_layout.addLayout(monitors_row, 1)
+
+        # ---- Centered Floating-Style Monitor Action Pill Toolbar -----------
+        toolbar_row = QHBoxLayout()
+        toolbar_row.setContentsMargins(0, 2, 0, 0)
+        toolbar_row.addStretch(1)
+        pill = QFrame()
+        pill.setObjectName("monitorToolbar")
+        pill_layout = QHBoxLayout(pill)
+        pill_layout.setContentsMargins(6, 4, 6, 4)
+        pill_layout.setSpacing(4)
+
+        self.tool_select_btn = QPushButton("Select")
+        self.tool_select_btn.setObjectName("toolIconBtn")
+        self.tool_select_btn.setCheckable(True)
+        self.tool_select_btn.setChecked(True)
+        self.tool_select_btn.setToolTip("Move and resize layers on canvas")
+        self._register_studio_icon(self.tool_select_btn, "select", 16, "text")
+        self.tool_select_btn.clicked.connect(lambda: self._set_canvas_edit_mode("move"))
+
+        self.tool_crop_btn = QPushButton("Crop")
+        self.tool_crop_btn.setObjectName("toolIconBtn")
+        self.tool_crop_btn.setCheckable(True)
+        self.tool_crop_btn.setToolTip("Crop selected layer on canvas")
+        self._register_studio_icon(self.tool_crop_btn, "crop", 16, "text")
+        self.tool_crop_btn.clicked.connect(lambda: self._set_canvas_edit_mode("crop"))
+
+        self.draw_button = QPushButton("Draw")
+        self.draw_button.setObjectName("toolIconBtn")
+        self.draw_button.setCheckable(True)
+        self.draw_button.setToolTip("Draw on the picture: pen, marker, arrows, boxes and blur")
+        self._register_studio_icon(self.draw_button, "draw", 16, "text")
+        self.draw_button.clicked.connect(self.toggle_draw)
+
+        self.snapshot_button = QPushButton("Snapshot")
+        self.snapshot_button.setObjectName("toolIconBtn")
+        self.snapshot_button.setToolTip("Save PNG snapshot (F5)")
+        self._register_studio_icon(self.snapshot_button, "snapshot", 16, "text")
+        self.snapshot_button.clicked.connect(self.snapshot)
+
+        self.multiview_button = QPushButton("Multi-view")
+        self.multiview_button.setObjectName("toolIconBtn")
+        self.multiview_button.setToolTip("Show all scenes in a live multi-view grid")
+        self._register_studio_icon(self.multiview_button, "multiview", 16, "text")
+        self.multiview_button.clicked.connect(self.toggle_multiview)
+
+        self.fullscreen_button = QPushButton()
+        self.fullscreen_button.setObjectName("toolIconBtn")
+        self.fullscreen_button.setToolTip("Toggle fullscreen studio window")
+        self.fullscreen_button.setAccessibleName("Toggle fullscreen")
+        self._register_studio_icon(self.fullscreen_button, "fullscreen", 16, "text")
+        self.fullscreen_button.clicked.connect(self._toggle_fullscreen_window)
+
+        for btn in (self.tool_select_btn, self.tool_crop_btn, self.draw_button,
+                    self.snapshot_button, self.multiview_button, self.fullscreen_button):
+            pill_layout.addWidget(btn)
+        toolbar_row.addWidget(pill)
+        toolbar_row.addStretch(1)
+        preview_layout.addLayout(toolbar_row)
+
         self.draw_bar = self._build_draw_bar()
         preview_layout.addWidget(self.draw_bar)
+        center_col.addWidget(preview_panel, 1)
 
-        controls = QHBoxLayout()
-        self.start_button = QPushButton("Start preview")
-        self.start_button.setObjectName("primary")
-        self.start_button.clicked.connect(self.toggle_engine)
-        self.record_button = QPushButton("Record")
-        self.record_button.clicked.connect(self.toggle_record)
-        self.vcam_button = QPushButton("Virtual cam")
-        self.vcam_button.clicked.connect(self.toggle_vcam)
-        self.snapshot_button = QPushButton("Snapshot")
-        self.snapshot_button.clicked.connect(self.snapshot)
-        self.multiview_button = QPushButton("Multi-view")
-        self.multiview_button.clicked.connect(self.toggle_multiview)
-        self.draw_button = QPushButton("Draw")
-        self.draw_button.setCheckable(True)
-        self.draw_button.setToolTip("Draw on the picture: pen, marker, arrows and boxes")
-        self.draw_button.clicked.connect(self.toggle_draw)
-        for button in (self.start_button, self.record_button, self.vcam_button,
-                       self.snapshot_button, self.multiview_button, self.draw_button):
-            controls.addWidget(button)
-        controls.addStretch(1)
-        self.stats_label = QLabel("idle")
-        self.stats_label.setObjectName("muted")
-        controls.addWidget(self.stats_label)
-        preview_layout.addLayout(controls)
-        body.addWidget(preview_panel, 3)
+        # ---- Bottom Compact Dock: SCENES (left) + AUDIO MIXER (right) ------
+        deck = QFrame()
+        deck.setObjectName("bottomDock")
+        deck.setFixedHeight(114)
+        deck_layout = QHBoxLayout(deck)
+        deck_layout.setContentsMargins(10, 8, 10, 8)
+        deck_layout.setSpacing(10)
+
+        # Left half: Scenes thumbnail strip
+        scenes_pane = QVBoxLayout()
+        scenes_pane.setContentsMargins(0, 0, 0, 0)
+        scenes_pane.setSpacing(6)
+        scenes_eyebrow = QLabel("SCENES")
+        scenes_eyebrow.setObjectName("sectionEyebrow")
+        scenes_pane.addWidget(scenes_eyebrow)
+
+        scenes_strip = QHBoxLayout()
+        scenes_strip.setContentsMargins(0, 0, 0, 0)
+        scenes_strip.setSpacing(6)
+        self.scene_cards = QHBoxLayout()
+        self.scene_cards.setContentsMargins(0, 0, 0, 0)
+        self.scene_cards.setSpacing(6)
+        scene_box = QWidget()
+        scene_box.setStyleSheet("background: transparent;")
+        scene_box.setLayout(self.scene_cards)
+        scene_scroll = QScrollArea()
+        scene_scroll.setWidgetResizable(True)
+        scene_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scene_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scene_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scene_scroll.setWidget(scene_box)
+        scenes_strip.addWidget(scene_scroll, 1)
+
+        add_preset = QPushButton("+")
+        add_preset.setObjectName("addSceneCard")
+        add_preset.setFixedSize(48, 56)
+        add_preset.setToolTip("New empty scene preset")
+        add_preset.setAccessibleName("Add scene")
+        add_preset.clicked.connect(self.add_scene)
+        scenes_strip.addWidget(add_preset)
+        scenes_pane.addLayout(scenes_strip, 1)
+        deck_layout.addLayout(scenes_pane, 3)
+
+        divider = QFrame()
+        divider.setObjectName("dockDivider")
+        divider.setFrameShape(QFrame.Shape.VLine)
+        deck_layout.addWidget(divider)
+
+        # Right half: Live 3-channel Audio Mixer with segmented LED dB meters
+        mixer_pane = self._build_audio_mixer_dock()
+        deck_layout.addLayout(mixer_pane, 2)
+        center_col.addWidget(deck)
+        self._refresh_scene_cards()
+
+        # ---- Right Sleek Inspector Card ------------------------------------
+        inspector = QFrame()
+        inspector.setObjectName("inspectorCard")
+        inspector.setMinimumWidth(316)
+        inspector.setMaximumWidth(410)
+        inspector_layout = QVBoxLayout(inspector)
+        inspector_layout.setContentsMargins(8, 8, 8, 8)
+        inspector_layout.setSpacing(6)
 
         side = QTabWidget()
-        side.setMinimumWidth(320)
-        side.setMaximumWidth(440)
+        side.setObjectName("inspectorTabs")
         side.addTab(self._layouts_tab(), "Layouts")
         side.addTab(self._effects_tab(), "Effects")
-        # The backdrops the README lists lived only in the classic window;
-        # here _apply_background() crashed on the missing inset checkbox.
         side.addTab(self._backdrop_tab(), "Stage")
         side.addTab(self._scene_tab(), "Scenes")
+        side.tabBar().setExpanding(True)
+        side.tabBar().setDrawBase(False)
         self.side_tabs = side
-        body.addWidget(side, 1)
+        inspector_layout.addWidget(side, 1)
+        content_layout.addWidget(inspector, 1)
 
-        # ---- numbered preset deck, directly under the monitor -------------
-        deck = QFrame()
-        deck.setObjectName("panel")
-        deck_layout = QHBoxLayout(deck)
-        deck_layout.setContentsMargins(6, 4, 6, 4)
-        deck_layout.setSpacing(6)
-        preset_label = QLabel("Presets")
-        preset_label.setObjectName("muted")
-        deck_layout.addWidget(preset_label)
-        self.scene_cards = QHBoxLayout()
-        self.scene_cards.setSpacing(4)
-        scene_box = QWidget()
-        scene_box.setLayout(self.scene_cards)
-        deck_layout.addWidget(scene_box, 1)
-        add_preset = QPushButton("+")
-        add_preset.setFixedWidth(32)
-        add_preset.setToolTip("New empty preset")
-        add_preset.clicked.connect(self.add_scene)
-        deck_layout.addWidget(add_preset)
-        outer.addWidget(deck)
-        self._refresh_scene_cards()
+        # Sync left icon rail with inspector tabs
+        self._rail_group.idClicked.connect(self._rail_tab_clicked)
+        self.side_tabs.currentChanged.connect(self._sync_rail_selection)
+        self._sync_rail_selection(self.side_tabs.currentIndex())
 
         self.setStatusBar(QStatusBar())
         if self._load_warning:
@@ -355,7 +561,234 @@ class ManyCamWindow(AnyCamWindow):
         # Diagnostics tab is built.
         self._pending_log_lines: list[str] = []
         self._settings = self._build_settings()
+        self._sync_dock_audio_controls()
+        self._refresh_studio_chrome(active_theme)
         self._refresh_stage_slots()
+
+    # ------------------------------------------------------ studio chrome
+    def _register_studio_icon(self, button: QPushButton, name: str, size: int, role: str) -> None:
+        self._studio_icon_targets.append((button, name, size, role))
+
+    def _refresh_studio_chrome(self, personality: theme.Personality | None = None) -> None:
+        p = personality or getattr(self, "_personality", None) or theme.current_personality()
+        for button, name, size, role in getattr(self, "_studio_icon_targets", ()):
+            if role == "rail":
+                color = p.accent if button.isChecked() else p.muted
+            else:
+                color = p.accent if button.isChecked() else p.text
+            button.setIcon(studio_icon(name, color, size))
+            button.setIconSize(QSize(size, size))
+        sep = getattr(self, "_rail_sep", None)
+        if sep is not None:
+            sep.setStyleSheet(f"background: {p.border}; border: none;")
+        for meter in getattr(self, "dock_meters", {}).values():
+            meter.set_theme_colors(p.button_bg, p.border)
+        for key, btn in getattr(self, "layout_buttons", {}).items():
+            preset = layout_preset(key)
+            if preset is not None:
+                btn.setIcon(QIcon(_layout_pixmap(
+                    preset, accent=p.accent, bg=p.input_bg, secondary=p.button_border)))
+        if hasattr(self, "scene_cards") and self.scene_cards.count() == len(self.project.scenes):
+            for idx, scene in enumerate(self.project.scenes):
+                item = self.scene_cards.itemAt(idx)
+                widget = item.widget() if item is not None else None
+                if isinstance(widget, QPushButton):
+                    widget.setIcon(QIcon(_scene_pixmap(scene, accent=p.accent, bg=p.input_bg)))
+        self._update_dock_mute_icons(p)
+
+    def _rail_tab_clicked(self, index: int) -> None:
+        if 0 <= index < self.side_tabs.count():
+            self.side_tabs.setCurrentIndex(index)
+        self._refresh_studio_chrome()
+
+    def _sync_rail_selection(self, index: int) -> None:
+        buttons = getattr(self, "_rail_tab_buttons", ())
+        for idx, btn in enumerate(buttons):
+            btn.blockSignals(True)
+            btn.setChecked(idx == index)
+            btn.blockSignals(False)
+        self._refresh_studio_chrome()
+
+    def _rail_toggle_draw(self) -> None:
+        self.toggle_draw()
+        if hasattr(self, "rail_draw_btn"):
+            self.rail_draw_btn.blockSignals(True)
+            self.rail_draw_btn.setChecked(self.draw_button.isChecked())
+            self.rail_draw_btn.blockSignals(False)
+            self._refresh_studio_chrome()
+
+    def _set_canvas_edit_mode(self, mode: str) -> None:
+        self.preview.set_edit_mode(mode)
+        if hasattr(self, "tool_select_btn"):
+            self.tool_select_btn.setChecked(mode == "move")
+        if hasattr(self, "tool_crop_btn"):
+            self.tool_crop_btn.setChecked(mode == "crop")
+        self._refresh_studio_chrome()
+
+    def _toggle_fullscreen_window(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def _polish_button_state(self, button: QPushButton | None, active: bool) -> None:
+        if button is None:
+            return
+        wanted = "true" if active else "false"
+        if button.property("active") != wanted:
+            button.setProperty("active", wanted)
+            style = button.style()
+            if style is not None:
+                style.unpolish(button)
+                style.polish(button)
+
+    def _tick(self) -> None:
+        super()._tick()
+        self._polish_button_state(getattr(self, "vcam_button", None), bool(self.vcam_on))
+        self._polish_button_state(getattr(self, "record_button", None), bool(self.recording))
+        if hasattr(self, "rail_draw_btn") and hasattr(self, "draw_button"):
+            checked = self.draw_button.isChecked()
+            if self.rail_draw_btn.isChecked() != checked:
+                self.rail_draw_btn.setChecked(checked)
+                self._refresh_studio_chrome()
+
+    # ---------------------------------------------------- bottom audio dock
+    def _build_audio_mixer_dock(self) -> QVBoxLayout:
+        pane = QVBoxLayout()
+        pane.setContentsMargins(0, 0, 0, 0)
+        pane.setSpacing(4)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("AUDIO MIXER")
+        title.setObjectName("sectionEyebrow")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        unit = QLabel("dB")
+        unit.setObjectName("muted")
+        hdr.addWidget(unit)
+        pane.addLayout(hdr)
+
+        self.dock_meters: dict[str, LedMeterWidget] = {}
+        self._dock_mute_btns: dict[str, QPushButton] = {}
+        self._dock_gain_sliders: dict[str, QSlider] = {}
+        self._dock_chan_icons: list[tuple[QLabel, str]] = []
+
+        channels = (
+            ("mic", "Mic", "mic", self._dock_mic_mute_toggled, self._dock_mic_gain_changed),
+            ("desktop", "Desktop", "desktop", self._dock_desktop_mute_toggled, self._dock_desktop_gain_changed),
+            ("media", "Music", "music", self._dock_media_mute_toggled, self._dock_media_gain_changed),
+        )
+        for key, label, icon_name, on_mute, on_gain in channels:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+
+            chan_lbl = QLabel(label)
+            chan_lbl.setFixedWidth(52)
+            row.addWidget(chan_lbl)
+
+            mute_btn = QPushButton()
+            mute_btn.setObjectName("mixerMuteBtn")
+            mute_btn.setCheckable(True)
+            mute_btn.setFixedSize(24, 22)
+            mute_btn.setToolTip(f"Mute / unmute {label}")
+            mute_btn.setAccessibleName(f"Mute {label}")
+            mute_btn.toggled.connect(on_mute)
+            self._dock_mute_btns[key] = mute_btn
+            row.addWidget(mute_btn)
+
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(-30, 20)
+            slider.setMinimumWidth(64)
+            slider.setToolTip(f"{label} gain (-30 to +20 dB)")
+            slider.setAccessibleName(f"{label} gain")
+            slider.valueChanged.connect(on_gain)
+            self._dock_gain_sliders[key] = slider
+            row.addWidget(slider, 1)
+
+            meter = LedMeterWidget()
+            meter.setAccessibleName(f"{label} meter")
+            self.dock_meters[key] = meter
+            row.addWidget(meter)
+
+            pane.addLayout(row)
+
+        return pane
+
+    def _update_dock_mute_icons(self, personality: theme.Personality | None = None) -> None:
+        p = personality or getattr(self, "_personality", None) or theme.current_personality()
+        for key, btn in getattr(self, "_dock_mute_btns", {}).items():
+            muted = btn.isChecked()
+            icon_name = ("mic_off" if muted else "mic") if key == "mic" else (
+                "volume_off" if muted else "volume")
+            color = "#f43f5e" if muted else p.muted
+            btn.setIcon(studio_icon(icon_name, color, 15))
+            btn.setIconSize(QSize(15, 15))
+
+    def _sync_dock_audio_controls(self) -> None:
+        audio = self.project.audio
+        sliders = getattr(self, "_dock_gain_sliders", {})
+        mutes = getattr(self, "_dock_mute_btns", {})
+        mapping = (
+            ("mic", int(round(audio.mic_gain_db)), bool(audio.mic_muted)),
+            ("desktop", int(round(audio.desktop_gain_db)), bool(audio.desktop_muted)),
+            ("media", int(round(audio.media_gain_db)), bool(audio.media_muted)),
+        )
+        for key, gain, muted in mapping:
+            sl = sliders.get(key)
+            if sl is not None and sl.value() != gain:
+                sl.blockSignals(True)
+                sl.setValue(gain)
+                sl.blockSignals(False)
+            btn = mutes.get(key)
+            if btn is not None and btn.isChecked() != muted:
+                btn.blockSignals(True)
+                btn.setChecked(muted)
+                btn.blockSignals(False)
+        self._update_dock_mute_icons()
+
+    def _dock_mic_mute_toggled(self, muted: bool) -> None:
+        if hasattr(self, "mute_check"):
+            self.mute_check.blockSignals(True)
+            self.mute_check.setChecked(bool(muted))
+            self.mute_check.blockSignals(False)
+        self._mic_mute_changed(bool(muted))
+        self._update_dock_mute_icons()
+
+    def _dock_mic_gain_changed(self, value: int) -> None:
+        if hasattr(self, "mic_gain_slider"):
+            self.mic_gain_slider.blockSignals(True)
+            self.mic_gain_slider.setValue(int(value))
+            self.mic_gain_slider.blockSignals(False)
+        self._mic_gain_changed(int(value))
+
+    def _dock_desktop_mute_toggled(self, muted: bool) -> None:
+        self.project.audio.desktop_muted = bool(muted)
+        self._mark_dirty()
+        if self.engine is not None and hasattr(self.engine, "set_desktop_muted"):
+            self.engine.set_desktop_muted(bool(muted))
+        self._update_dock_mute_icons()
+
+    def _dock_desktop_gain_changed(self, value: int) -> None:
+        self.project.audio.desktop_gain_db = float(value)
+        self._mark_dirty()
+        if self.engine is not None and hasattr(self.engine, "set_desktop_gain"):
+            self.engine.set_desktop_gain(float(value))
+
+    def _dock_media_mute_toggled(self, muted: bool) -> None:
+        self.project.audio.media_muted = bool(muted)
+        self._mark_dirty()
+        if self.engine is not None and hasattr(self.engine, "set_media_muted"):
+            self.engine.set_media_muted(bool(muted))
+        self._update_dock_mute_icons()
+
+    def _dock_media_gain_changed(self, value: int) -> None:
+        if hasattr(self, "media_gain_slider"):
+            self.media_gain_slider.blockSignals(True)
+            self.media_gain_slider.setValue(int(value))
+            self.media_gain_slider.blockSignals(False)
+        self._media_gain_changed(int(value))
 
     # --------------------------------------------------------------- settings
     def _build_settings(self) -> QDialog:
@@ -827,11 +1260,17 @@ class ManyCamWindow(AnyCamWindow):
             if widget is not None:
                 widget.setParent(None)
                 widget.deleteLater()
+        p = getattr(self, "_personality", None) or theme.current_personality()
+        self.scene_cards.setAlignment(Qt.AlignmentFlag.AlignLeft)
         for index, scene in enumerate(self.project.scenes, start=1):
             button = QPushButton(f"{index}  {scene.name}")
             button.setObjectName("preset")
-            button.setIcon(QIcon(_scene_pixmap(scene)))
+            button.setIcon(QIcon(_scene_pixmap(scene, accent=p.accent, bg=p.input_bg)))
             button.setIconSize(QSize(72, 40))
+            button.setFixedHeight(56)
+            button.setMinimumWidth(148)
+            button.setMaximumWidth(220)
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             button.setCheckable(True)
             button.setChecked(scene.id == self.project.active_scene)
             button.clicked.connect(
@@ -912,12 +1351,15 @@ class ManyCamWindow(AnyCamWindow):
         self.layout_buttons: dict[str, QToolButton] = {}
         self._layout_group = QButtonGroup(page)
         self._layout_group.setExclusive(True)
+        active_p = getattr(self, "_personality", None) or theme.current_personality()
         for index, preset in enumerate(LAYOUT_PRESETS):
             button = QToolButton()
             button.setCheckable(True)
             button.setToolButtonStyle(
                 Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            button.setIcon(QIcon(_layout_pixmap(preset)))
+            button.setIcon(QIcon(_layout_pixmap(
+                preset, accent=active_p.accent, bg=active_p.input_bg,
+                secondary=active_p.button_border)))
             button.setIconSize(QSize(72, 42))
             button.setText(preset.short)
             button.setToolTip(preset.label)
@@ -1131,6 +1573,8 @@ class ManyCamWindow(AnyCamWindow):
     def _refresh_stage_slots(self) -> None:
         """One dashed + over every empty slot of the active layout."""
         for button, _box in getattr(self, "_stage_slots", []):
+            button.hide()
+            button.setParent(None)
             button.deleteLater()
         self._stage_slots = []
         self.stage_add_buttons = []

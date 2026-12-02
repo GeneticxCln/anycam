@@ -1,7 +1,7 @@
 # Recipes that have never been built
 
 The Flatpak manifest and the AppImage script here are parsed and cross-checked by
-`tests/test_phase9_packaging.py`, but nobody has built them with their own tools, so
+`tests/test_packaging.py`, but nobody has built them with their own tools, so
 they are not supported and nothing promises they work. Supported and built in CI:
 the `.deb` (`packaging/deb/build.sh`) and the Arch `PKGBUILD` (`packaging/arch/`).
 

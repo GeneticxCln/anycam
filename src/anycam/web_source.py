@@ -50,7 +50,7 @@ def _placeholder_frame(width: int, height: int, message: str) -> np.ndarray:
     h = max(2, int(height))
     img = Image.new("RGBA", (w, h), (16, 20, 26, 210))
     draw = ImageDraw.Draw(img)
-    draw.rectangle([2, 2, w - 3, h - 3], outline=(94, 234, 212, 180), width=2)
+    draw.rectangle([2, 2, w - 3, h - 3], outline=(148, 163, 184, 180), width=2)
     draw.text((16, max(12, h // 2 - 12)), message[:120], fill=(235, 242, 248, 255))
     return np.ascontiguousarray(np.asarray(img, dtype=np.uint8))
 
@@ -104,7 +104,7 @@ class WebPageGenerator:
         from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, QTimer, QUrl, Slot
         from PySide6.QtGui import QColor, QImage
         from PySide6.QtWidgets import QApplication
-        from PySide6.QtWebEngineCore import QWebEngineScript
+        from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript
         from PySide6.QtWebEngineWidgets import QWebEngineView
 
         app = QApplication.instance()
@@ -128,11 +128,14 @@ class WebPageGenerator:
                     return
                 self._started = True
                 view = QWebEngineView()
+                # Off-the-record profile: keep overlay cookies/cache strictly in memory.
+                profile = QWebEngineProfile(view)
+                page = QWebEnginePage(profile, view)
+                view.setPage(page)
                 view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
                 view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
                 view.setStyleSheet("background: transparent;")
                 view.resize(gen.width, gen.height)
-                page = view.page()
                 page.setBackgroundColor(QColor(0, 0, 0, 0))
                 if gen.custom_css:
                     script = QWebEngineScript()

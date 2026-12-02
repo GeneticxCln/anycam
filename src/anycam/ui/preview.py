@@ -114,6 +114,18 @@ class PreviewWidget(QWidget):
         self.video_view = None
         self._overlay: _PreviewOverlay | None = None
         self.gpu_live = False
+        from . import theme as _theme
+
+        self._accent_color = QColor(_theme.current_personality().accent)
+
+    def set_accent_color(self, color: str | QColor) -> None:
+        """Match selection outlines, handles, guides and blur boxes to the active theme."""
+        qcolor = color if isinstance(color, QColor) else QColor(color)
+        if qcolor.isValid():
+            self._accent_color = qcolor
+            self.update()
+            if self._overlay is not None:
+                self._overlay.update()
 
     # ------------------------------------------------------------ GPU view
     def enable_gpu(self) -> bool:
@@ -285,8 +297,11 @@ class PreviewWidget(QWidget):
         painter.setPen(pen)
         if tool == "blur" and len(points) >= 2:
             rect = QRectF(points[0], points[-1]).normalized()
-            painter.setPen(QPen(QColor("#5eead4"), 2.0, Qt.PenStyle.DashLine))
-            painter.setBrush(QColor(94, 234, 212, 48))
+            accent = QColor(self._accent_color)
+            fill = QColor(accent)
+            fill.setAlpha(48)
+            painter.setPen(QPen(accent, 2.0, Qt.PenStyle.DashLine))
+            painter.setBrush(fill)
             painter.drawRect(rect)
             return
         if tool == "box" and len(points) >= 2:
@@ -949,9 +964,9 @@ class PreviewWidget(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QColor("#41525c"))
             painter.drawRect(box)
-            painter.setPen(QColor("#5eead0"))
+            painter.setPen(self._accent_color)
             painter.drawRect(active)
-            painter.setBrush(QColor("#5eead0"))
+            painter.setBrush(self._accent_color)
             cx, cy = active.center().x(), active.center().y()
             for point in (active.topLeft(), QPointF(cx, active.top()), active.topRight(),
                           QPointF(active.right(), cy), active.bottomRight(),
@@ -966,7 +981,9 @@ class PreviewWidget(QWidget):
         if canvas.isEmpty():
             return
         if self._guides:
-            pen = QPen(QColor(94, 234, 208, 150))
+            guide_color = QColor(self._accent_color)
+            guide_color.setAlpha(155)
+            pen = QPen(guide_color)
             pen.setStyle(Qt.PenStyle.DashLine)
             pen.setWidthF(1.0)
             painter.setPen(pen)

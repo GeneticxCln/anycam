@@ -333,3 +333,103 @@ def test_per_output_resolution_and_fps_overrides():
     assert len(scale_els) == 3
     assert engine._output_scale_elements("record", "record") == []
 
+
+def test_toggle_live_attaches_rtmp_with_extra_urls_without_attribute_error():
+    _qapp()
+    from anycam.gui_many import ManyCamWindow
+
+    project = empty_project()
+    project.output.rtmp_url = "rtmp://primary.example/live/key1"
+    project.output.rtmp_extra_urls = ["rtmp://backup.example/live/key2"]
+    win = ManyCamWindow(project)
+    win.headless = True
+    win._persist = False
+    attached: list[tuple[str, list[str]]] = []
+
+    class FakeEngine:
+        audio_mixer = object()
+
+        class report:
+            rtmp_error = ""
+            rtmp_targets: list[dict] = []
+
+        def attach_rtmp(self, url, extra):
+            attached.append((url, list(extra)))
+            return True
+
+        def detach_rtmp(self):
+            return True
+
+    win.engine = FakeEngine()
+    try:
+        win.toggle_live()
+        assert win.live is True
+        assert attached == [
+            ("rtmp://primary.example/live/key1", ["rtmp://backup.example/live/key2"])
+        ]
+        win.toggle_live()
+        assert win.live is False
+    finally:
+        win.engine = None
+        win.close()
+
+
+def test_output_panel_per_output_overrides_and_ndi_controls(tmp_path):
+    _qapp()
+    from anycam.gui_many import ManyCamWindow
+
+    project = empty_project()
+    project.output.canvas_w = 1920
+    project.output.canvas_h = 1080
+    project.output.fps = 60
+    win = ManyCamWindow(project)
+    win.headless = True
+    win._persist = False
+    try:
+        win.stream_w_spin.setValue(1280)
+        win.stream_h_spin.setValue(720)
+        win.stream_fps_spin.setValue(30)
+        win.record_w_spin.setValue(1280)
+        win.record_h_spin.setValue(720)
+        win.record_fps_spin.setValue(30)
+        win.vcam_w_spin.setValue(640)
+        win.vcam_h_spin.setValue(360)
+        win.vcam_fps_spin.setValue(24)
+        win.ndi_name_edit.setText("AnyCam Live")
+        win._ndi_name_changed()
+
+        out = win.project.output
+        assert (out.stream_w, out.stream_h, out.stream_fps) == (1280, 720, 30)
+        assert (out.record_w, out.record_h, out.record_fps) == (1280, 720, 30)
+        assert (out.vcam_w, out.vcam_h, out.vcam_fps) == (640, 360, 24)
+        assert out.ndi_name == "AnyCam Live"
+        assert win._record_mode() == (1280, 720, 30)
+        assert win._vcam_mode() == (640, 360, 24)
+
+        # Recorder.start receives record_w/h/fps rather than canvas size.
+        win.project.output.record_dir = str(tmp_path)
+        assert win._start_recorder() is True
+        assert win._recorder is not None
+        assert win._recorder.requested_size == (1280, 720)
+
+        # Resizing canvas does not rotate a recording with a fixed record_w/h override.
+        rotated = []
+        win._rotate_recording = lambda: rotated.append(True)
+        win.recording = True
+        win.set_output_format(1280, 720, 60)
+        assert rotated == []
+
+        # Reloading extended widgets mirrors all new fields back to the UI.
+        out.ndi_name = "Reloaded NDI"
+        out.record_w = 960
+        win._load_extended_widgets()
+        assert win.ndi_name_edit.text() == "Reloaded NDI"
+        assert win.record_w_spin.value() == 960
+    finally:
+        win.recording = False
+        if win._recorder is not None:
+            win._recorder.stop()
+            win._recorder = None
+        win.close()
+
+

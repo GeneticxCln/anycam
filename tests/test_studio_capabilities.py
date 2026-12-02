@@ -159,9 +159,15 @@ def test_nftables_backend_detection_and_command(monkeypatch, tmp_path):
     assert cmd[0].endswith("pkexec")
     assert "tcp dport 8443 accept" in cmd[3]
 
+    monkeypatch.setattr(firewall, "_boot_id", lambda: "boot-aaa")
     firewall.remember_allowed(8443, backend_name="nftables")
     assert firewall.nftables_blocks(8443, conf=conf) is False
     assert firewall.blocks(8443) is False
+
+    # After a reboot, runtime nftables rules are gone so the port is blocked again.
+    monkeypatch.setattr(firewall, "_boot_id", lambda: "boot-bbb")
+    assert firewall.nftables_blocks(8443, conf=conf) is True
+    assert firewall.blocks(8443) is True
 
     # Missing config must not report nftables even if host /etc/nftables.conf exists
     monkeypatch.setattr(firewall, "NFTABLES_CONF", tmp_path / "missing-nftables.conf")

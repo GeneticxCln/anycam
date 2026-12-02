@@ -23,6 +23,48 @@ from .dialogs import CameraGridDialog, OverlayDialog, _slider_row  # noqa: F401
 class OutputPanelMixin:
     """The Stream and Output tabs and canvas settings."""
 
+    def _make_format_override_row(self, prefix: str, on_change) -> QHBoxLayout:
+        """Compact W × H @ FPS override spinboxes (0 = follow canvas)."""
+        out = self.project.output
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        w_spin = QSpinBox()
+        w_spin.setRange(0, 7680)
+        w_spin.setSingleStep(2)
+        w_spin.setSpecialValueText("Auto")
+        w_spin.setKeyboardTracking(False)
+        w_spin.setValue(int(getattr(out, f"{prefix}_w", 0) or 0))
+        w_spin.setToolTip("Override width (0 = follow canvas)")
+        h_spin = QSpinBox()
+        h_spin.setRange(0, 4320)
+        h_spin.setSingleStep(2)
+        h_spin.setSpecialValueText("Auto")
+        h_spin.setKeyboardTracking(False)
+        h_spin.setValue(int(getattr(out, f"{prefix}_h", 0) or 0))
+        h_spin.setToolTip("Override height (0 = follow canvas)")
+        fps_spin = QSpinBox()
+        fps_spin.setRange(0, 120)
+        fps_spin.setSpecialValueText("Auto")
+        fps_spin.setSuffix(" fps")
+        fps_spin.setKeyboardTracking(False)
+        fps_spin.setValue(int(getattr(out, f"{prefix}_fps", 0) or 0))
+        fps_spin.setToolTip("Override frame rate (0 = follow canvas)")
+        for spin in (w_spin, h_spin):
+            spin.valueChanged.connect(
+                lambda value, field=spin: field.setValue(value - value % 2)
+                if value % 2 else None)
+        for spin in (w_spin, h_spin, fps_spin):
+            spin.valueChanged.connect(on_change)
+        setattr(self, f"{prefix}_w_spin", w_spin)
+        setattr(self, f"{prefix}_h_spin", h_spin)
+        setattr(self, f"{prefix}_fps_spin", fps_spin)
+        row.addWidget(w_spin, 1)
+        row.addWidget(QLabel("×"))
+        row.addWidget(h_spin, 1)
+        row.addWidget(fps_spin, 1)
+        return row
+
     def _stream_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -72,11 +114,13 @@ class OutputPanelMixin:
         self.stream_bitrate.valueChanged.connect(self._stream_bitrate_changed)
         grid.addWidget(QLabel("Video bitrate"), 2, 0)
         grid.addWidget(self.stream_bitrate, 2, 1, 1, 2)
-        grid.addWidget(QLabel("Also publish to"), 3, 0)
+        grid.addWidget(QLabel("Size / FPS"), 3, 0)
+        grid.addLayout(self._make_format_override_row("stream", self._stream_format_changed), 3, 1, 1, 2)
+        grid.addWidget(QLabel("Also publish to"), 4, 0)
         self.extra_list = QListWidget()
         self.extra_list.setMaximumHeight(70)
         self.extra_list.addItems([config.redact_url(u) for u in self.project.output.rtmp_extra_urls])
-        grid.addWidget(self.extra_list, 3, 1, 1, 2)
+        grid.addWidget(self.extra_list, 4, 1, 1, 2)
         self.extra_edit = QLineEdit()
         self.extra_edit.setPlaceholderText("another rtmp:// or rtmps:// address")
         self.extra_edit.returnPressed.connect(self._add_extra_destination)
@@ -84,22 +128,22 @@ class OutputPanelMixin:
         add.clicked.connect(self._add_extra_destination)
         remove = QPushButton("Remove")
         remove.clicked.connect(self._remove_extra_destination)
-        grid.addWidget(self.extra_edit, 4, 1)
-        grid.addWidget(add, 4, 2)
-        grid.addWidget(remove, 5, 2)
+        grid.addWidget(self.extra_edit, 5, 1)
+        grid.addWidget(add, 5, 2)
+        grid.addWidget(remove, 6, 2)
         self.live_button = QPushButton("Go Live")
         self.live_button.setObjectName("primary")
         self.live_button.clicked.connect(self.toggle_live)
-        grid.addWidget(self.live_button, 6, 0, 1, 3)
+        grid.addWidget(self.live_button, 7, 0, 1, 3)
         self.stream_status = QLabel("")
         self.stream_status.setWordWrap(True)
-        grid.addWidget(self.stream_status, 7, 0, 1, 3)
+        grid.addWidget(self.stream_status, 8, 0, 1, 3)
         live_note = QLabel("The saved URL is used only while Go Live is on; "
                            "starting preview never publishes. A dropped connection is "
                            "retried after 1, 2, 4 \u2026 30 seconds.")
         live_note.setObjectName("muted")
         live_note.setWordWrap(True)
-        grid.addWidget(live_note, 8, 0, 1, 3)
+        grid.addWidget(live_note, 9, 0, 1, 3)
         layout.addWidget(box)
         layout.addStretch(1)
         return page
@@ -137,7 +181,9 @@ class OutputPanelMixin:
         grid.addWidget(self.record_bitrate, 1, 1, 1, 2)
         grid.addWidget(QLabel("Stop when free space is under"), 2, 0)
         grid.addWidget(self.record_min_free, 2, 1, 1, 2)
-        grid.addWidget(self.record_free_label, 3, 0, 1, 3)
+        grid.addWidget(QLabel("Size / FPS"), 3, 0)
+        grid.addLayout(self._make_format_override_row("record", self._recording_settings_changed), 3, 1, 1, 2)
+        grid.addWidget(self.record_free_label, 4, 0, 1, 3)
         self._update_record_free()
         return box
 
@@ -169,6 +215,10 @@ class OutputPanelMixin:
         out.record_dir = self.record_dir_edit.text().strip()
         out.record_bitrate_kbps = int(self.record_bitrate.value())
         out.record_min_free_mb = int(self.record_min_free.value())
+        if hasattr(self, "record_w_spin"):
+            out.record_w = int(self.record_w_spin.value())
+            out.record_h = int(self.record_h_spin.value())
+            out.record_fps = int(self.record_fps_spin.value())
         self._update_record_free()
         self._mark_dirty()
 
@@ -186,6 +236,34 @@ class OutputPanelMixin:
     def _stream_bitrate_changed(self, value: int) -> None:
         self.project.output.stream_bitrate_kbps = int(value)
         self._mark_dirty()
+
+    def _stream_format_changed(self, *_args) -> None:
+        out = self.project.output
+        if hasattr(self, "stream_w_spin"):
+            out.stream_w = int(self.stream_w_spin.value())
+            out.stream_h = int(self.stream_h_spin.value())
+            out.stream_fps = int(self.stream_fps_spin.value())
+        self._mark_dirty()
+
+    def _vcam_format_changed(self, *_args) -> None:
+        out = self.project.output
+        if hasattr(self, "vcam_w_spin"):
+            out.vcam_w = int(self.vcam_w_spin.value())
+            out.vcam_h = int(self.vcam_h_spin.value())
+            out.vcam_fps = int(self.vcam_fps_spin.value())
+        self._mark_dirty()
+
+    def _ndi_name_changed(self, *_args) -> None:
+        edit = getattr(self, "ndi_name_edit", None)
+        if edit is None:
+            return
+        name = edit.text().strip()[:80]
+        if name == self.project.output.ndi_name:
+            return
+        self.project.output.ndi_name = name
+        self._mark_dirty()
+        if self.engine is not None:
+            self.restart_engine()
 
     def add_extra_destination(self, url: str) -> str:
         """Add a destination; returns "" or why it was refused."""
@@ -442,10 +520,18 @@ class OutputPanelMixin:
         self.vcam_pw_count.valueChanged.connect(self._vcam_extra_changed)
         grid2.addWidget(QLabel("PipeWire cameras"), 3, 0)
         grid2.addWidget(self.vcam_pw_count, 3, 1)
+        grid2.addWidget(QLabel("Size / FPS"), 4, 0)
+        grid2.addLayout(self._make_format_override_row("vcam", self._vcam_format_changed), 4, 1)
+        self.ndi_name_edit = QLineEdit(str(getattr(self.project.output, "ndi_name", "") or ""))
+        self.ndi_name_edit.setMaxLength(80)
+        self.ndi_name_edit.setPlaceholderText("Leave blank to disable (requires gst-plugin-ndi)")
+        self.ndi_name_edit.editingFinished.connect(self._ndi_name_changed)
+        grid2.addWidget(QLabel("NDI output"), 5, 0)
+        grid2.addWidget(self.ndi_name_edit, 5, 1)
         self.vcam_note = QLabel()
         self.vcam_note.setObjectName("muted")
         self.vcam_note.setWordWrap(True)
-        grid2.addWidget(self.vcam_note, 4, 0, 1, 2)
+        grid2.addWidget(self.vcam_note, 6, 0, 1, 2)
         self._update_vcam_note()
         layout.addWidget(box2)
 
@@ -639,8 +725,12 @@ class OutputPanelMixin:
         output = self.project.output
         if (output.canvas_w, output.canvas_h, output.fps) == (width, height, fps):
             return
-        resolution_changed = (output.canvas_w, output.canvas_h) != (width, height)
+        prev_rec_size = (self._record_mode()[:2] if hasattr(self, "_record_mode")
+                         else (output.canvas_w, output.canvas_h))
         output.canvas_w, output.canvas_h, output.fps = width, height, fps
+        new_rec_size = (self._record_mode()[:2] if hasattr(self, "_record_mode")
+                        else (output.canvas_w, output.canvas_h))
+        resolution_changed = prev_rec_size != new_rec_size
         self.preview.canvas_size = (width, height)
         for name, value in (("width_spin", width), ("height_spin", height),
                             ("fps_spin", fps)):

@@ -212,17 +212,21 @@ class AudioPanelMixin:
             self.restart_engine()
 
     def update_audio_meters(self) -> None:
-        """Move the mixer bars to the engine's latest levels (UI timer)."""
-        bars = getattr(self, "meter_bars", None)
+        """Move the mixer bars (and bottom dock LED meters) to the latest levels."""
+        bars = getattr(self, "meter_bars", None) or {}
+        dock_meters = getattr(self, "dock_meters", None) or {}
         engine = self.engine
-        if not bars:
+        if not bars and not dock_meters:
             return
         levels = engine.audio_levels() if engine is not None else {}
         for key, bar in bars.items():
             peak = levels.get(key, (-100.0, -100.0))[0]
             bar.setValue(int(max(-60.0, min(0.0, peak))))
+        for key, meter in dock_meters.items():
+            peak = levels.get(key, (-100.0, -100.0))[0]
+            meter.setValue(int(max(-60.0, min(0.0, peak))))
         report = engine.report if engine is not None else None
-        if report is not None:
+        if report is not None and hasattr(self, "audio_output_note"):
             notes = [text for text in (
                 f"Monitor: {report.audio_monitor}" if report.audio_monitor else "",
                 f"Monitor unavailable: {report.audio_monitor_error}" if report.audio_monitor_error else "",
@@ -297,23 +301,31 @@ class AudioPanelMixin:
 
     def _mic_gain_changed(self, value: int) -> None:
         self.project.audio.mic_gain_db = float(value)
-        self.mic_gain_label.setText(f"{value:+d} dB")
+        if hasattr(self, "mic_gain_label"):
+            self.mic_gain_label.setText(f"{value:+d} dB")
         self._mark_dirty()
         if self.engine is not None:
             self.engine.set_mic_gain(float(value))
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
 
     def _mic_mute_changed(self, muted: bool) -> None:
         self.project.audio.mic_muted = bool(muted)
         self._mark_dirty()
         if self.engine is not None:
             self.engine.set_mic_muted(bool(muted))
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
 
     def _media_gain_changed(self, value: int) -> None:
         self.project.audio.media_gain_db = float(value)
-        self.media_gain_label.setText(f"{value:+d} dB")
+        if hasattr(self, "media_gain_label"):
+            self.media_gain_label.setText(f"{value:+d} dB")
         self._mark_dirty()
         if self.engine is not None and self.engine.media_volume is not None:
             self.engine.media_volume.set_property("volume", 10 ** (value / 20.0))
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
 
     def _pick_media(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -335,4 +347,6 @@ class AudioPanelMixin:
         self._mark_dirty()
         if self.engine is not None:
             self.engine.set_mic_muted(muted)
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
         self._status("Microphone muted" if muted else "Microphone live")

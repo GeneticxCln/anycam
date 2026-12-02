@@ -56,6 +56,11 @@ def ufw_rules_readable(*, ufw_dir: Path = UFW_DIR, rules_file: str = "user.rules
     return True
 
 
+def _boot_id() -> str:
+    """Current kernel boot identifier so runtime-only nftables rules expire on reboot."""
+    return _read(Path("/proc/sys/kernel/random/boot_id")).strip()
+
+
 def _allowed_path() -> Path:
     from .. import config
 
@@ -72,10 +77,21 @@ def remember_allowed(port: int, *, state_file: Path | None = None,
         data = raw if isinstance(raw, dict) else {}
     except (OSError, ValueError):
         data = {}
-    ports = [int(p) for p in data.get(backend_name, []) if isinstance(p, (int, str)) and str(p).isdigit()]
+    current_boot = _boot_id() if backend_name == "nftables" else ""
+    if backend_name == "nftables" and data.get("nftables_boot") != current_boot:
+        ports: list[int] = []
+    else:
+        ports = [int(p) for p in data.get(backend_name, []) if isinstance(p, (int, str)) and str(p).isdigit()]
+    changed = False
     if port_num not in ports:
         ports.append(port_num)
         data[backend_name] = ports
+        changed = True
+    if backend_name == "nftables" and data.get("nftables_boot") != current_boot:
+        data["nftables_boot"] = current_boot
+        data[backend_name] = ports
+        changed = True
+    if changed:
         tmp = path.with_suffix(".tmp")
         fd = -1
         try:
@@ -103,6 +119,10 @@ def remember_allowed(port: int, *, state_file: Path | None = None,
 def _allowed_ports(path: Path, backend_name: str = "ufw") -> list[int]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if backend_name == "nftables":
+            boot = _boot_id()
+            if boot and data.get("nftables_boot") != boot:
+                return []
         return [int(p) for p in data.get(backend_name, [])]
     except (OSError, ValueError, TypeError, AttributeError):
         return []

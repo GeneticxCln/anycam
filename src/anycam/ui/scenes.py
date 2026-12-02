@@ -166,7 +166,11 @@ class SceneMixin:
         self._studio_pending_frame = None
         if eng is not None:
             try:
-                eng.stop()
+                runner = getattr(self, "_run_with_ui", None)
+                if callable(runner) and not getattr(self, "_ui_blocked", 0):
+                    runner(eng.stop, allow_closing=True)
+                else:
+                    eng.stop()
             except Exception:  # noqa: BLE001
                 pass
 

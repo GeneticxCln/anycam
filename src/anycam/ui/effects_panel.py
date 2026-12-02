@@ -31,6 +31,8 @@ class EffectsPanelMixin:
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         tabs = QTabWidget()
+        tabs.setObjectName("inspectorSubTabs")
+        tabs.tabBar().setDrawBase(False)
         # Adjust is built first: it owns the widgets the sync code fills in.
         adjust = self._effects_adjust_page()
         tabs.addTab(self._effects_browse_page(), "Browse")

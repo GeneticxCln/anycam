@@ -58,12 +58,12 @@ class EngineMixin:
             self.playlist_index = 0
             self.scene.playlist.index = 0
         self._apply_playlist_visibility()
+        rec_size = self._record_mode()[:2] if hasattr(self, "_record_mode") else (
+            self.project.output.canvas_w, self.project.output.canvas_h)
         if (self.recording and self._recorder is not None
-                and self._recorder.requested_size not in (
-                    None, (self.project.output.canvas_w,
-                           self.project.output.canvas_h))):
-            # The Output tab changed the canvas while recording.  One MP4 has
-            # one picture size, so the rebuilt canvas records to a new file;
+                and self._recorder.requested_size not in (None, rec_size)):
+            # The Output tab changed the recording size while recording.  One MP4
+            # has one picture size, so the rebuilt canvas records to a new file;
             # feeding it into the old one dropped every frame.
             self._rotate_recording()
         if self.recording and not self._start_recorder():

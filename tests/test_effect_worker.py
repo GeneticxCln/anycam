@@ -193,25 +193,22 @@ def test_broken_json_does_not_stop_other_packs(tmp_path):
     assert [e.pack for e in found] == ["good"] and "unreadable" in problems[0]
 
 
-def test_a_pack_effect_runs_in_the_worker_process(tmp_path):
+def test_a_pack_effect_runs_in_the_worker_process(tmp_path, monkeypatch):
     write_pack(tmp_path)
     packs_root = tmp_path
-    os.environ["XDG_DATA_HOME"] = str(tmp_path / "data")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     (tmp_path / "data" / "anycam" / "effects").mkdir(parents=True, exist_ok=True)
     target = tmp_path / "data" / "anycam" / "effects" / "demo"
     import shutil
 
     shutil.copytree(packs_root / "demo", target)
+    remote = RemoteProcessor("pack:demo/flip")
     try:
-        remote = RemoteProcessor("pack:demo/flip")
-        try:
-            wait_ready(remote)
-            out = remote.process(picture(), 0.0)
-            assert pixel(out) == (55, 225, 225, 255)
-        finally:
-            remote.close()
+        wait_ready(remote)
+        out = remote.process(picture(), 0.0)
+        assert pixel(out) == (55, 225, 225, 255)
     finally:
-        os.environ.pop("XDG_DATA_HOME", None)
+        remote.close()
 
 
 def test_pack_effects_join_the_filter_library(tmp_path, monkeypatch):

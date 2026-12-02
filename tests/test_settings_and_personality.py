@@ -124,12 +124,19 @@ def test_personality_tab_has_one_design_bubble_per_personality_and_persists(wind
     neon = theme.PERSONALITY_BY_KEY["midnight-neon"]
     assert win._personality == neon
     assert target.isChecked()
-    assert not win._personality_bubbles["mint-studio"].isChecked()
+    assert not win._personality_bubbles[theme.DEFAULT_PERSONALITY].isChecked()
     assert neon.accent in win.styleSheet()
     assert neon.accent in win._settings.styleSheet()
+    assert win.preview._accent_color.name().lower() == neon.accent.lower()
     assert win.personality_title.text() == neon.name
     assert theme.saved_personality() == "midnight-neon"
     assert stat.S_IMODE(theme.personality_file().stat().st_mode) == 0o600
+
+    # At least 16 personalities, with Mint Studio as the sole mint-accent theme.
+    assert len(theme.PERSONALITIES) >= 16
+    mint_themes = [p.key for p in theme.PERSONALITIES if "mint" in p.name.lower()]
+    assert mint_themes == ["mint-studio"]
+    assert theme.DEFAULT_PERSONALITY != "mint-studio"
 
     # Light personality also applies cleanly and Reset returns to Mint Studio.
     win._personality_bubbles["paper-daylight"].click()
@@ -142,3 +149,30 @@ def test_personality_tab_has_one_design_bubble_per_personality_and_persists(wind
     app.processEvents()
     assert win._personality.key == theme.DEFAULT_PERSONALITY
     assert theme.saved_personality() == theme.DEFAULT_PERSONALITY
+
+
+def test_obsidian_broadcast_pro_rail_and_audio_mixer_dock(window):
+    win, app = window
+    # Left icon rail stays two-way synced with side_tabs.
+    assert len(win._rail_tab_buttons) == win.side_tabs.count() == 4
+    win._rail_tab_buttons[1].click()
+    app.processEvents()
+    assert win.side_tabs.currentIndex() == 1
+    assert win._rail_tab_buttons[1].isChecked()
+    win.side_tabs.setCurrentIndex(2)
+    assert win._rail_tab_buttons[2].isChecked()
+
+    # Bottom Audio Mixer dock drives all 3 channels and LED meters.
+    assert set(win.dock_meters) == {"mic", "desktop", "media"}
+    win._dock_gain_sliders["mic"].setValue(-6)
+    assert win.project.audio.mic_gain_db == -6.0
+    win._dock_mute_btns["desktop"].setChecked(True)
+    assert win.project.audio.desktop_muted is True
+    win._dock_gain_sliders["media"].setValue(-12)
+    assert win.project.audio.media_gain_db == -12.0
+    win.dock_meters["mic"].setValue(-18)
+    assert win.dock_meters["mic"].value() == -18
+
+    # Switching personalities refreshes the studio chrome without error.
+    win.set_personality("paper-daylight")
+    win.set_personality("mint-studio")

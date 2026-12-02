@@ -418,6 +418,18 @@ class ProjectIOMixin:
         quietly(self.record_dir_edit, lambda w: w.setText(out.record_dir))
         quietly(self.record_bitrate, lambda w: w.setValue(out.record_bitrate_kbps))
         quietly(self.record_min_free, lambda w: w.setValue(out.record_min_free_mb))
+        for prefix in ("stream", "record", "vcam"):
+            for suffix in ("w", "h", "fps"):
+                spin = getattr(self, f"{prefix}_{suffix}_spin", None)
+                if spin is not None:
+                    val = int(getattr(out, f"{prefix}_{suffix}", 0) or 0)
+                    quietly(spin, lambda w, v=val: w.setValue(v))
+        if hasattr(self, "vcam_extra_edit"):
+            quietly(self.vcam_extra_edit, lambda w: w.setText(", ".join(out.vcam_extra_devices)))
+        if hasattr(self, "vcam_pw_count"):
+            quietly(self.vcam_pw_count, lambda w: w.setValue(int(out.vcam_pipewire_count)))
+        if hasattr(self, "ndi_name_edit"):
+            quietly(self.ndi_name_edit, lambda w: w.setText(str(out.ndi_name or "")))
         self._update_record_free()
         quietly(self.effects_isolated_check, lambda w: w.setChecked(out.effects_isolated))
         effect_worker.set_isolation(out.effects_isolated)
@@ -437,3 +449,5 @@ class ProjectIOMixin:
             quietly(self.phone_control_check, lambda w: w.setChecked(out.phone_control))
         if self._phone_service is not None:
             self._phone_service.control_enabled = bool(out.phone_control)
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()

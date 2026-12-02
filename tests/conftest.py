@@ -115,6 +115,22 @@ def hardware_free_environment(request):
 
 
 @pytest.fixture(autouse=True)
+def isolated_xdg_dirs(tmp_path, monkeypatch):
+    """Keep tests out of the user's real ~/.config, ~/.local and ~/Videos."""
+    root = tmp_path / "_xdg"
+    for env, sub in (
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_VIDEOS_DIR", "videos"),
+    ):
+        target = root / sub
+        target.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(env, str(target))
+
+
+@pytest.fixture(autouse=True)
 def memory_keyring():
     """Tests never touch the real desktop keyring: each gets its own in-memory one."""
     from anycam import credentials

@@ -643,3 +643,23 @@ class AudioMixin:
         self.project.audio.mic_muted = muted
         if self.mic_volume is not None:
             self.mic_volume.set_property("mute", bool(muted))
+
+    def set_desktop_gain(self, db: float) -> None:
+        self.project.audio.desktop_gain_db = db
+        if self.desktop_volume is not None:
+            self.desktop_volume.set_property("volume", 10 ** (db / 20.0))
+
+    def set_desktop_muted(self, muted: bool) -> None:
+        self.project.audio.desktop_muted = muted
+        if self.desktop_volume is not None:
+            self.desktop_volume.set_property("mute", bool(muted))
+
+    def set_media_gain(self, db: float) -> None:
+        self.project.audio.media_gain_db = db
+        if self.media_volume is not None:
+            self.media_volume.set_property("volume", 10 ** (db / 20.0))
+
+    def set_media_muted(self, muted: bool) -> None:
+        self.project.audio.media_muted = muted
+        if self.media_volume is not None:
+            self.media_volume.set_property("mute", bool(muted))

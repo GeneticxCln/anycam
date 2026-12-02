@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.7.0 - 2026-12-02
+
+- **Obsidian Broadcast Pro UI redesign:**
+  - Rebuilt the studio window around a sleek top command bar (with live `Go Live`, `Record`, `Virtual cam`, `Studio` mode, and resolution/FPS selectors), slim 54 px left vector-icon rail, rounded hero Program monitor with floating action pill toolbar (`Select`, `Crop`, `Draw`, `Snapshot`, `Multi-view`, `Fullscreen`), segmented inspector tabs with clean underline `Browse | Adjust` sub-tabs, and a compact bottom dock pairing 16:9 Scene cards with a live **3-channel Audio Mixer** (`Mic`, `Desktop`, `Music`) featuring mute buttons, live gain sliders, and 12-segment LED dB meters.
+  - Added live engine audio controls (`set_desktop_gain/muted`, `set_media_gain/muted`) so all three bottom-dock mixer channels adjust without rebuilding the canvas.
+- **16 Design Bubble personalities & theme fidelity:**
+  - Expanded Settings → Personality from 8 to 16 WCAG-AA-verified themes, switching the default to neutral **Obsidian Slate** and adding **Crimson Studio**, **Cyber Magenta**, **Nordic Frost**, **Lavender Mist**, **Copper Espresso**, **Matcha Olive**, and **Warm Sand** (second light mode alongside cobalt-accented **Paper Daylight**).
+  - Removed all hardcoded mint accents across the canvas (`preview.py` selection outlines, handles, snap guides, blur-region boxes), layout/scene thumbnails, and web-source placeholders so every UI surface follows the active personality and **Mint Studio** remains the sole mint theme.
+- **Audit fixes, UI wiring & hardening:**
+  - Fixed live RTMP attach crash (`OutputConfig.rtmp_extra` → `rtmp_extra_urls`) when clicking **Go Live** while preview is running.
+  - Wired GUI controls in Settings → Output/Stream for per-output Size/FPS overrides (`record`, `stream`, `vcam`) and `ndi_name`, and fixed `_start_recorder()`, recording rotation, and `_sync_extra_vcams()` to honour per-output overrides.
+  - Added kernel boot-ID expiry for session-only `nftables` firewall rules so **Allow phones** reappears properly after reboot; moved Studio Preview teardown off the Qt UI thread; switched `WebPageGenerator` to an off-the-record in-memory `QWebEngineProfile`; fixed ghost `+` slot buttons during resize.
+  - Added `autouse=True` `isolated_xdg_dirs` test fixture, fixed `test_effect_worker.py` env mutation and `test_recorder.py` HEVC hardware gating, removed `continue-on-error` on `test-keyring` and `pkgbuild` CI jobs, updated README with fresh UI screenshots, and reconciled `TODO.md` / `PARITY.md`.
+
 ## 1.6.0 - 2026-11-25
 
 - **Major studio features:**

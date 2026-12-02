@@ -25,6 +25,14 @@ from .dialogs import CameraGridDialog, OverlayDialog, _slider_row  # noqa: F401
 class OutputsMixin:
     """Recording, streaming, the virtual camera and snapshots."""
 
+    def _sync_live_buttons(self) -> None:
+        label = "Stop stream" if self.live else "Go Live"
+        if hasattr(self, "live_button"):
+            self.live_button.setText(label)
+        top_btn = getattr(self, "topbar_live_button", None)
+        if top_btn is not None:
+            top_btn.setText("Stop live" if self.live else "Go Live")
+
     def toggle_live(self) -> None:
         """Start/stop publishing without touching preview or recording."""
         url = self.rtmp_edit.text().strip()
@@ -36,7 +44,7 @@ class OutputsMixin:
             self._status(f"Cannot go live: {problem}")
             return
         self.live = not self.live
-        self.live_button.setText("Stop stream" if self.live else "Go Live")
+        self._sync_live_buttons()
         if self.engine is not None:
             if self.live:
                 needs_audio = self._project_needs_audio()
@@ -45,20 +53,20 @@ class OutputsMixin:
                     callable(attach)
                     and (not needs_audio or self.engine.audio_mixer is not None)
                 )
-                if can_live_attach and attach(url, list(self.project.output.rtmp_extra)):
+                if can_live_attach and attach(url, list(self.project.output.rtmp_extra_urls)):
                     self._rtmp_error_shown = ""
                     self._status(f"Publishing to {config.redact_url(url)}")
                     return
                 if can_live_attach and getattr(self.engine.report, "rtmp_error", ""):
                     err = self.engine.report.rtmp_error
                     self.live = False
-                    self.live_button.setText("Go Live")
+                    self._sync_live_buttons()
                     self._status(f"Cannot go live: {err}")
                     return
                 self.restart_engine()
                 if self.live and self.engine is None:
                     self.live = False
-                    self.live_button.setText("Go Live")
+                    self._sync_live_buttons()
                     return
                 self._status(f"Publishing to {config.redact_url(url)}")
             else:
@@ -101,14 +109,21 @@ class OutputsMixin:
             return True
         return any(layer.kind in ("video", "phone") for layer in self.scene.layers)
 
+    def _record_mode(self) -> tuple[int, int, int]:
+        out = self.project.output
+        w = int(getattr(out, "record_w", 0) or 0) or int(out.canvas_w)
+        h = int(getattr(out, "record_h", 0) or 0) or int(out.canvas_h)
+        fps = int(getattr(out, "record_fps", 0) or 0) or int(out.fps)
+        return max(2, w // 2 * 2), max(2, h // 2 * 2), max(1, fps)
+
     def _start_recorder(self) -> bool:
         if self._recorder is not None:
             return True
         path = self._record_path()
         recorder = Recorder()
         audio = self._project_needs_audio()
-        if not recorder.start(str(path), self.project.output.canvas_w,
-                              self.project.output.canvas_h, self.project.output.fps,
+        width, height, fps = self._record_mode()
+        if not recorder.start(str(path), width, height, fps,
                               audio=audio,
                               codec=recording_codec(self.project.output.encoder)):
             self._status(f"Recording could not start: {recorder.error}")
@@ -548,9 +563,7 @@ class OutputsMixin:
         self._stop_extra_vcams()
         if not self.vcam_on:
             return
-        width = self.project.output.canvas_w
-        height = self.project.output.canvas_h
-        fps = self.project.output.fps
+        width, height, fps = self._vcam_mode()
         backend = self._vcam_backend()
         primary_dev = self.project.output.vcam_device or config.loopback_device()
         outputs: list[VcamOutput] = []

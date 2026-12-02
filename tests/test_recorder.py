@@ -70,11 +70,15 @@ def test_two_engines_write_one_continuous_file(tmp_path):
     assert float(video["duration"]) > 1.5, info
 
 
-def test_recorder_parses_the_selected_hevc_codec(tmp_path):
+def test_recorder_parses_the_selected_hevc_codec(tmp_path, monkeypatch, hardware_free_environment):
+    if hardware_free_environment:
+        pytest.skip("hardware-free run: NVENC HEVC skipped")
     if Gst.ElementFactory.find("nvh265enc") is None:
         pytest.skip("nvh265enc unavailable")
     if Gst.ElementFactory.find("h265parse") is None:
         pytest.skip("h265parse unavailable")
+    monkeypatch.setattr("anycam.engine.encoders.nvenc_available",
+                        lambda *_args, **_kwargs: True)
     out = tmp_path / "hevc.mp4"
     project = build_demo_project("testsrc", 320, 180, 30)
     project.output.encoder = "nvenc_h265"

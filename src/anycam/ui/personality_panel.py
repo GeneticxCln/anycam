@@ -248,7 +248,8 @@ class PersonalityPanelMixin:
         sample_slider.setAccessibleName("Personality preview slider")
         swatch_row.addWidget(sample_slider)
 
-        self.personality_reset_button = QPushButton("Reset to Mint Studio")
+        default_p = theme.PERSONALITY_BY_KEY[theme.DEFAULT_PERSONALITY]
+        self.personality_reset_button = QPushButton(f"Reset to {default_p.name}")
         self.personality_reset_button.clicked.connect(
             lambda: self.set_personality(theme.DEFAULT_PERSONALITY))
         swatch_row.addWidget(self.personality_reset_button)
@@ -310,6 +311,13 @@ class PersonalityPanelMixin:
             palette.setColor(palette.ColorRole.Link, QColor(chosen.accent))
             about_link.setPalette(palette)
         self._sync_personality_preview(chosen)
+        for widget_name in ("preview", "studio_preview"):
+            widget = getattr(self, widget_name, None)
+            if widget is not None and hasattr(widget, "set_accent_color"):
+                widget.set_accent_color(chosen.accent)
+        refresh_chrome = getattr(self, "_refresh_studio_chrome", None)
+        if callable(refresh_chrome):
+            refresh_chrome(chosen)
         return chosen
 
     def set_personality(self, key: str) -> theme.Personality:

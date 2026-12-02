@@ -165,11 +165,10 @@ jobs:
   # The keyring wrapper against a real Secret Service: gnome-keyring inside a
   # throwaway D-Bus session, unlocked with a throwaway password.  The other
   # jobs run the same tests against the in-memory keyring and skip the real
-  # one.  Not yet seen green on GitHub: remove continue-on-error once it is.
+  # one.
   test-keyring:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    continue-on-error: true
     env:
       PYTHONPATH: src
     steps:
@@ -192,12 +191,10 @@ jobs:
           '
 
   # The Arch recipe built from this checkout (not the release tarball it
-  # names), then installed.  Built once by hand with makepkg on 2026-11-14; not
-  # yet seen green on GitHub: remove continue-on-error once it is.
+  # names), then installed.
   pkgbuild:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    continue-on-error: true
     container: archlinux:latest
     steps:
       - name: Install build tools
