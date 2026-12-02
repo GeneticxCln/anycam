@@ -179,11 +179,15 @@ def run_latency_bench(
                 oldest = seq - 600
                 stamps.pop(oldest, None)
         stamp_frame(frame, seq)
-        out = Gst.Buffer.new_wrapped(frame.tobytes())
-        out.pts = buf.pts
-        out.dts = buf.dts
-        out.duration = buf.duration
-        probe_info.set_buffer(out)
+        payload = frame.tobytes()
+        if buf.mini_object.is_writable() and buf.is_all_memory_writable():
+            buf.fill(0, payload)
+        else:
+            setter = getattr(probe_info, "set_buffer", None)
+            if setter is not None:
+                out = buf.copy_deep()
+                out.fill(0, payload)
+                setter(out)
         return Gst.PadProbeReturn.OK
 
     # Stamp pre-effects on the first layer chain's RGBA capsfilter (elements[2] in test_chain),
