@@ -551,6 +551,48 @@ _VALID_SCREEN_FLIPS = frozenset({
 
 
 @dataclass
+class StreamTarget:
+    """One streaming platform destination with its own toggle and credentials."""
+
+    platform: str = "custom"
+    enabled: bool = False
+    server_url: str = ""
+    stream_key: str = ""
+    label: str = ""
+
+    def publish_url(self) -> str:
+        from . import streaming
+
+        return streaming.build_target_url(self.platform, self.server_url, self.stream_key)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "StreamTarget":
+        if not isinstance(data, dict):
+            return cls()
+        platform = str(data.get("platform") or "custom").strip().lower()
+        enabled = bool(data.get("enabled", False))
+        server_url = credentials.reveal(str(data.get("server_url") or "").strip())
+        stream_key = credentials.reveal(str(data.get("stream_key") or "").strip())
+        label = str(data.get("label") or "").strip()[:60]
+        return cls(
+            platform=platform,
+            enabled=enabled,
+            server_url=server_url,
+            stream_key=stream_key,
+            label=label,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "platform": self.platform,
+            "enabled": bool(self.enabled),
+            "server_url": self.server_url,
+            "stream_key": self.stream_key,
+            "label": self.label,
+        }
+
+
+@dataclass
 class OutputConfig:
     canvas_w: int = 1920
     canvas_h: int = 1080
@@ -588,6 +630,10 @@ class OutputConfig:
     vcam_fps: int = 0
     # Optional NDI output name (requires gst-plugin-ndi / ndisink when non-empty).
     ndi_name: str = ""
+    # Wake the capture engine only while an external app consumes the virtual camera.
+    vcam_on_demand: bool = False
+    # Optional read-only LAN MJPEG viewer (/watch) on the local HTTPS server (off by default).
+    lan_watch_enabled: bool = False
     # Video bitrate in kbit/s for recordings and for the stream; 0 follows the
     # codec and canvas size.  The disk guard stops a recording when the folder
     # has less than ``record_min_free_mb`` MiB left (0 turns the guard off).
@@ -598,6 +644,8 @@ class OutputConfig:
     phone_control: bool = False
     # More destinations that receive the same encode as ``rtmp_url``.
     rtmp_extra_urls: list[str] = field(default_factory=list)
+    # Structured per-platform multistream destinations (YouTube, Twitch, TikTok, etc.).
+    stream_targets: list[StreamTarget] = field(default_factory=list)
     # H.264 encoder for recordings: auto prefers NVENC when a working NVIDIA
     # driver/plugin is present, nvenc forces it, and cpu forces x264.
     encoder: str = "auto"
@@ -618,10 +666,56 @@ class OutputConfig:
     # overrides it.
     canvas_backend: str = "auto"
 
+    def target_for(self, platform: str) -> StreamTarget:
+        """Return (or create and append) the :class:`StreamTarget` for ``platform``."""
+        pid = (platform or "custom").strip().lower()
+        for target in self.stream_targets:
+            if target.platform == pid:
+                return target
+        created = StreamTarget(platform=pid)
+        self.stream_targets.append(created)
+        return created
+
+    def active_stream_urls(self) -> list[str]:
+        """Deduplicated publish URLs for all enabled platforms (or legacy fallback)."""
+        urls: list[str] = []
+        for target in self.stream_targets:
+            if not target.enabled:
+                continue
+            url = target.publish_url()
+            if url and url not in urls:
+                urls.append(url)
+        if urls:
+            return urls
+        if self.stream_targets and any(t.publish_url() for t in self.stream_targets):
+            # Targets exist and at least one is configured, but all are explicitly toggled off.
+            return []
+        legacy: list[str] = []
+        if self.rtmp_url and self.rtmp_url.strip():
+            legacy.append(self.rtmp_url.strip())
+        for extra in self.rtmp_extra_urls:
+            clean = (extra or "").strip()
+            if clean and clean not in legacy:
+                legacy.append(clean)
+        return legacy
+
+    def sync_legacy_stream_urls(self) -> None:
+        """Keep ``rtmp_url`` and ``rtmp_extra_urls`` aligned with enabled ``stream_targets``."""
+        active = self.active_stream_urls()
+        if active:
+            self.rtmp_url = active[0]
+            self.rtmp_extra_urls = active[1:]
+        elif any(t.publish_url() for t in self.stream_targets):
+            # Preserve first configured target URL in rtmp_url only if none are enabled?
+            # Leave rtmp_url empty when every platform toggle is explicitly OFF.
+            self.rtmp_url = ""
+            self.rtmp_extra_urls = []
+
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None,
                   warnings: list[str] | None = None) -> "OutputConfig":
-        output = _coerce_fields(cls, data, skip=("rtmp_extra_urls", "vcam_extra_devices"))
+        output = _coerce_fields(
+            cls, data, skip=("rtmp_extra_urls", "vcam_extra_devices", "stream_targets"))
         raw = data.get("rtmp_extra_urls") if isinstance(data, dict) else None
         output.rtmp_extra_urls = ([credentials.reveal(url.strip()) for url in raw
                                    if isinstance(url, str) and url.strip()]
@@ -632,6 +726,34 @@ class OutputConfig:
                                      if isinstance(raw_vcams, list) else [])
         output.vcam_pipewire_count = max(1, min(4, int(output.vcam_pipewire_count)))
         output.rtmp_url = credentials.reveal(output.rtmp_url)
+        raw_targets = data.get("stream_targets") if isinstance(data, dict) else None
+        if isinstance(raw_targets, list):
+            seen_platforms: set[str] = set()
+            targets: list[StreamTarget] = []
+            for item in raw_targets:
+                target = StreamTarget.from_dict(item)
+                if target.platform in seen_platforms:
+                    continue
+                seen_platforms.add(target.platform)
+                targets.append(target)
+            output.stream_targets = targets
+        else:
+            output.stream_targets = []
+        if not output.stream_targets and (output.rtmp_url or output.rtmp_extra_urls):
+            from . import streaming
+
+            seen_p: set[str] = set()
+            for legacy_url in [output.rtmp_url, *output.rtmp_extra_urls]:
+                clean = (legacy_url or "").strip()
+                if not clean:
+                    continue
+                pid, server, key = streaming.split_target_url(clean)
+                if pid in seen_p:
+                    continue
+                seen_p.add(pid)
+                output.stream_targets.append(
+                    StreamTarget(platform=pid, enabled=True, server_url=server, stream_key=key)
+                )
         defaults = cls()
         for name in ("record_bitrate_kbps", "stream_bitrate_kbps"):
             value = getattr(output, name)
@@ -950,7 +1072,7 @@ def scrub_secrets_in_file(path: str | Path) -> bool:
         raw = path.read_text(encoding="utf-8")
     except (OSError, ValueError):
         return False
-    if "://" not in raw:
+    if "://" not in raw and '"stream_targets"' not in raw:
         return False
     try:
         data = json.loads(raw)
@@ -1008,6 +1130,19 @@ def protected_project(data: dict[str, Any]) -> dict[str, Any]:
         output["rtmp_extra_urls"] = [
             credentials.protect(url, stream=True, label=label) if isinstance(url, str) else url
             for url in output["rtmp_extra_urls"]]
+    if isinstance(output.get("stream_targets"), list):
+        safe_targets = []
+        for item in output["stream_targets"]:
+            if not isinstance(item, dict):
+                continue
+            copy = dict(item)
+            if isinstance(copy.get("server_url"), str) and copy["server_url"]:
+                copy["server_url"] = credentials.protect(
+                    copy["server_url"], stream=copy.get("platform") == "custom", label=label)
+            if isinstance(copy.get("stream_key"), str) and copy["stream_key"]:
+                copy["stream_key"] = credentials.protect_value(copy["stream_key"], label=label)
+            safe_targets.append(copy)
+        output["stream_targets"] = safe_targets
     return dict(data, output=output,
                 scenes=[protected_scene(scene) for scene in data.get("scenes", [])])
 

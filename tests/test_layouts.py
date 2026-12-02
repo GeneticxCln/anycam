@@ -46,13 +46,19 @@ def test_impossible_gaps_collapse_instead_of_overlapping():
 def test_presets_cover_one_to_four_cameras_and_picture_in_picture():
     by_key = {preset.key: preset for preset in LAYOUT_PRESETS}
     assert list(by_key) == ["full", "split-2", "three-up", "three-across",
-                            "grid-2x2", "pip"]
+                            "grid-2x2", "pip", "tiktok", "tiktok-split"]
     assert by_key["full"].cells == 1
     assert by_key["split-2"].cells == 2
     assert by_key["three-up"].cells == 3
     assert by_key["three-across"].cells == 3
     assert by_key["grid-2x2"].cells == 4
     assert by_key["pip"].cells == 2
+    assert by_key["tiktok"].cells == 1
+    assert by_key["tiktok"].canvas_size == (1080, 1920)
+    assert by_key["tiktok"].is_vertical is True
+    assert by_key["tiktok-split"].cells == 2
+    assert by_key["tiktok-split"].canvas_size == (1080, 1920)
+    assert by_key["tiktok-split"].is_vertical is True
     assert layout_preset("nope") is None
     assert layout_preset("") is None
 

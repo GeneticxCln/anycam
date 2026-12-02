@@ -895,9 +895,11 @@ class TouchUp(Processor):
         self.mode = mode
         self.faces = FaceTrack(interval=0.1)
         self._lut_amount = None
-        self._lut: list[int] | None = None
+        self._lut: np.ndarray | None = None
         self._glow: tuple | None = None          # (size, picture, time)
         self._feather: dict[tuple, Image.Image] = {}
+        self._night_prev: np.ndarray | None = None
+        self._night_last_t: float = -1.0
 
     def process(self, image: Image.Image, now: float) -> Image.Image:
         if self.mode == "smooth":
@@ -905,12 +907,8 @@ class TouchUp(Processor):
         rgb = image.convert("RGB")
         if self.mode == "glow":
             out = self._bloom(rgb, now)
-        else:  # night: lift shadows with a gamma curve, keep highlights
-            if self._lut is None or self._lut_amount != self.amount:
-                gamma = 1.0 + 1.1 * self.amount
-                table = [int(255 * ((i / 255.0) ** (1.0 / gamma))) for i in range(256)]
-                self._lut, self._lut_amount = table * 3, self.amount
-            out = rgb.point(self._lut)
+        else:
+            out = self._night_boost(rgb, now)
         rgba = out.convert("RGBA")
         if image.mode == "RGBA":
             rgba.putalpha(image.getchannel("A"))
@@ -919,6 +917,89 @@ class TouchUp(Processor):
     def set_amount(self, amount: float) -> None:
         super().set_amount(amount)
         self._glow = None
+
+    def _night_boost(self, rgb: Image.Image, now: float) -> Image.Image:
+        """Low-light enhance: luminance-gated temporal shadow denoise + shadow-lift gamma.
+
+        Bright pixels bypass temporal blending completely so well-lit areas stay
+        sharp; dark noisy shadow pixels are temporally smoothed (with motion
+        rejection to avoid ghosting) before lifting shadows with a gamma curve.
+        """
+        arr = np.asarray(rgb, dtype=np.uint8)
+        amt = max(0.0, min(1.0, float(self.amount)))
+        if (self._night_prev is not None
+                and self._night_prev.shape == arr.shape
+                and 0.0 <= (now - self._night_last_t) <= 0.5
+                and amt > 0.02):
+            cur = arr.astype(np.int16)
+            prev = self._night_prev.astype(np.int16)
+            # Cheap integer luminance: (54*R + 183*G + 19*B) >> 8
+            luma = (54 * cur[..., 0] + 183 * cur[..., 1] + 19 * cur[..., 2]) >> 8
+            diff = np.max(np.abs(cur - prev), axis=2)
+            # Only denoise dark pixels (luma < 112) that are not moving fast (diff < 28).
+            dark_w = np.clip((112 - luma).astype(np.float32) / 112.0, 0.0, 1.0)
+            still_w = np.clip((28 - diff).astype(np.float32) / 16.0, 0.0, 1.0)
+            alpha = (dark_w * still_w * (0.55 * amt))[..., None]
+            blended = np.clip(cur * (1.0 - alpha) + prev * alpha, 0, 255).astype(np.uint8)
+            arr = blended
+        self._night_prev = arr.copy()
+        self._night_last_t = float(now)
+
+        if self._lut is None or self._lut_amount != self.amount:
+            gamma = 1.0 + 1.15 * amt
+            x = np.arange(256, dtype=np.float32) / 255.0
+            self._lut = np.clip(np.round(255.0 * np.power(x, 1.0 / gamma)), 0, 255).astype(np.uint8)
+            self._lut_amount = self.amount
+        lifted = self._lut[arr]
+        return Image.fromarray(lifted, mode="RGB")
+
+    @staticmethod
+    def _skin_mask(crop: Image.Image, feather: Image.Image,
+                   box: tuple[int, int, int, int], tracked) -> Image.Image:
+        """Restrict smoothing to skin pixels inside the face ellipse while keeping eyes/mouth sharp."""
+        arr = np.asarray(crop, dtype=np.float32)
+        r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
+        # ITU-R BT.601 Cb / Cr skin-tone range (robust across diverse skin tones).
+        cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+        cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+        skin = ((cb >= 75.0) & (cb <= 130.0) & (cr >= 131.0) & (cr <= 178.0))
+        feather_arr = np.asarray(feather, dtype=np.float32) / 255.0
+        # If the face crop is synthetic/monochrome with very few YCbCr skin pixels,
+        # keep the feathered face ellipse so non-skin test portraits still smooth.
+        ellipse_pixels = float(np.count_nonzero(feather_arr > 0.25))
+        if ellipse_pixels > 0 and (float(np.count_nonzero(skin & (feather_arr > 0.25))) / ellipse_pixels) >= 0.08:
+            skin_img = Image.fromarray((skin.astype(np.uint8) * 255), mode="L").filter(
+                ImageFilter.GaussianBlur(max(1.5, crop.width / 48.0)))
+            mask_arr = (np.asarray(skin_img, dtype=np.float32) / 255.0) * feather_arr
+        else:
+            mask_arr = feather_arr.copy()
+
+        # Preserve eyes and mouth landmarks so facial features remain razor-sharp.
+        landmarks = (
+            getattr(tracked, "points", None)
+            or getattr(tracked, "landmarks", None)
+            or ()
+        )
+        if len(landmarks) >= 5:
+            x0, y0, x1, y1 = box
+            fw = max(16.0, float(tracked.box[2]))
+            fh = max(16.0, float(tracked.box[3]))
+            keep = Image.new("L", crop.size, 255)
+            draw = ImageDraw.Draw(keep)
+            # Landmarks: 0=right eye, 1=left eye, 2=nose, 3=right mouth, 4=left mouth
+            rx_eye, ry_eye = fw * 0.13, fh * 0.07
+            for lx, ly in (landmarks[0], landmarks[1]):
+                px, py = lx - x0, ly - y0
+                draw.ellipse([px - rx_eye, py - ry_eye, px + rx_eye, py + ry_eye], fill=0)
+            mx = (landmarks[3][0] + landmarks[4][0]) * 0.5 - x0
+            my = (landmarks[3][1] + landmarks[4][1]) * 0.5 - y0
+            rx_m = max(fw * 0.16, abs(landmarks[4][0] - landmarks[3][0]) * 0.65)
+            ry_m = fh * 0.075
+            draw.ellipse([mx - rx_m, my - ry_m, mx + rx_m, my + ry_m], fill=0)
+            keep = keep.filter(ImageFilter.GaussianBlur(max(1.2, fw / 40.0)))
+            mask_arr *= (np.asarray(keep, dtype=np.float32) / 255.0)
+
+        return Image.fromarray(np.clip(mask_arr * 255.0, 0, 255).astype(np.uint8), mode="L")
 
     def _bloom(self, rgb: Image.Image, now: float) -> Image.Image:
         """Add a blurred, dimmed copy with ``screen``; the copy is reused ~80 ms."""
@@ -959,7 +1040,8 @@ class TouchUp(Processor):
             soft = _blurred(crop, 2.5 + 5.0 * self.amount) if crop.width > 360 else \
                 crop.filter(ImageFilter.GaussianBlur(2.5 + 5.0 * self.amount))
             soft = Image.blend(crop, soft, 0.4 + 0.5 * self.amount)
-            mask = self._feather_mask(crop.size)
+            feather = self._feather_mask(crop.size)
+            mask = self._skin_mask(crop, feather, box, tracked)
             blended = Image.composite(soft, crop, mask).convert("RGBA")
             blended.putalpha(cropped.getchannel("A"))
             out.paste(blended, box[:2])

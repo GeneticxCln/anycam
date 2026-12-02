@@ -3,17 +3,18 @@ from __future__ import annotations
 
 
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QPushButton, QSpinBox,
+    QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QPushButton, QScrollArea, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
 from .. import config, credentials, effect_worker, packs, streaming
 from .. import effects as effect_library
 from ..engine.outputs.vcam import pipewire_available
+from .studio_widgets import ToggleSwitch, platform_badge_icon
 from .theme import STYLE  # noqa: F401
 from .layout_history import LayoutHistory  # noqa: F401
 from .preview import PreviewWidget, _PreviewOverlay  # noqa: F401
@@ -65,10 +66,419 @@ class OutputPanelMixin:
         row.addWidget(fps_spin, 1)
         return row
 
+    # ---------------------------------------- multi-platform streaming cards
+    def _ensure_platform_registry(self) -> None:
+        if not hasattr(self, "_platform_card_views"):
+            self._platform_card_views: dict[str, list[dict]] = {
+                pid: [] for pid in streaming.PLATFORM_ORDER
+            }
+        if not hasattr(self, "_platform_pills"):
+            self._platform_pills: dict[str, QPushButton] = {}
+        if not hasattr(self, "_platform_syncing"):
+            self._platform_syncing = False
+        if not hasattr(self, "_platform_live_states"):
+            self._platform_live_states: dict[str, tuple[str, str]] = {}
+
+    def _build_platform_deck(self, *, compact: bool = False) -> QWidget:
+        """Build a scrollable list of all 9 streaming platform cards with badges & toggles."""
+        self._ensure_platform_registry()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        vbox = QVBoxLayout(inner)
+        vbox.setContentsMargins(0, 0, 2, 0)
+        vbox.setSpacing(6 if compact else 8)
+
+        for pid in streaming.PLATFORM_ORDER:
+            spec = streaming.PLATFORMS[pid]
+            target = self.project.output.target_for(pid)
+
+            card = QFrame()
+            card.setObjectName("platformCard")
+            card.setProperty("armed", "true" if target.enabled else "false")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(8, 6, 8, 6)
+            card_layout.setSpacing(6)
+
+            top = QHBoxLayout()
+            top.setContentsMargins(0, 0, 0, 0)
+            top.setSpacing(7)
+
+            badge = QLabel()
+            badge.setFixedSize(22, 22)
+            badge.setPixmap(platform_badge_icon(pid, 20, active=target.enabled).pixmap(20, 20))
+            top.addWidget(badge)
+
+            name_lbl = QLabel(spec.label)
+            name_lbl.setStyleSheet("font-weight: 700;")
+            top.addWidget(name_lbl)
+
+            if spec.vertical_friendly:
+                vert_tag = QLabel("9:16")
+                vert_tag.setObjectName("muted")
+                vert_tag.setToolTip(f"{spec.label} supports 9:16 vertical live video")
+                vert_tag.setStyleSheet("font-size: 10px; font-weight: 600;")
+                top.addWidget(vert_tag)
+
+            top.addStretch(1)
+
+            status_chip = QLabel("SETUP")
+            status_chip.setObjectName("platformStatusChip")
+            status_chip.setProperty("state", "setup")
+            top.addWidget(status_chip)
+
+            expand_btn = QPushButton("Key")
+            expand_btn.setCheckable(True)
+            expand_btn.setFixedHeight(22)
+            expand_btn.setStyleSheet("padding: 1px 7px; font-size: 11px;")
+            expand_btn.setToolTip(f"Configure {spec.label} stream server & key")
+            top.addWidget(expand_btn)
+
+            toggle = ToggleSwitch(accent=spec.color if pid != "x" else "#38bdf8")
+            toggle.setChecked(bool(target.enabled))
+            toggle.setAccessibleName(f"Enable streaming to {spec.label}")
+            toggle.setToolTip(f"Include {spec.label} when going live")
+            top.addWidget(toggle)
+            card_layout.addLayout(top)
+
+            # Collapsible credential drawer
+            details = QWidget()
+            details_layout = QVBoxLayout(details)
+            details_layout.setContentsMargins(2, 2, 2, 2)
+            details_layout.setSpacing(4)
+
+            server_edit: QLineEdit | None = None
+            if spec.editable_server:
+                server_edit = QLineEdit(target.server_url or spec.default_server)
+                server_edit.setPlaceholderText(spec.server_placeholder or "rtmps://server/app")
+                server_edit.setToolTip(f"{spec.label} RTMP/RTMPS ingest server URL")
+                details_layout.addWidget(server_edit)
+
+            key_row = QHBoxLayout()
+            key_row.setContentsMargins(0, 0, 0, 0)
+            key_row.setSpacing(4)
+            key_edit = QLineEdit(
+                "" if credentials.has_reference(target.stream_key) else target.stream_key)
+            key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+            key_edit.setPlaceholderText(spec.key_placeholder)
+            key_edit.setToolTip(f"{spec.label} stream key (stored in your desktop keyring)")
+            show_btn = QPushButton("Show")
+            show_btn.setCheckable(True)
+            show_btn.setFixedHeight(26)
+            show_btn.setStyleSheet("padding: 1px 8px; font-size: 11px;")
+            show_btn.toggled.connect(
+                lambda on, ke=key_edit, sb=show_btn: (
+                    ke.setEchoMode(
+                        QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password),
+                    sb.setText("Hide" if on else "Show"),
+                ))
+            key_row.addWidget(key_edit, 1)
+            key_row.addWidget(show_btn)
+            details_layout.addLayout(key_row)
+
+            if spec.help_hint:
+                hint = QLabel(spec.help_hint)
+                hint.setObjectName("muted")
+                hint.setWordWrap(True)
+                hint.setStyleSheet("font-size: 11px;")
+                details_layout.addWidget(hint)
+
+            # Start expanded only if this target is already configured & enabled (or TikTok when empty? no, keep clean)
+            expanded_init = bool(target.enabled and not target.publish_url())
+            details.setVisible(expanded_init)
+            expand_btn.setChecked(expanded_init)
+            expand_btn.toggled.connect(details.setVisible)
+            card_layout.addWidget(details)
+
+            view = {
+                "card": card,
+                "badge": badge,
+                "status_chip": status_chip,
+                "toggle": toggle,
+                "expand_btn": expand_btn,
+                "details": details,
+                "server_edit": server_edit,
+                "key_edit": key_edit,
+                "show_btn": show_btn,
+            }
+            self._platform_card_views[pid].append(view)
+
+            toggle.toggled.connect(
+                lambda checked, p=pid, v=view: self._on_platform_toggled(p, checked, v))
+            if server_edit is not None:
+                server_edit.textEdited.connect(
+                    lambda _t, p=pid, v=view: self._on_platform_creds_edited(p, v))
+            key_edit.textEdited.connect(
+                lambda _t, p=pid, v=view: self._on_platform_creds_edited(p, v))
+
+            vbox.addWidget(card)
+
+        vbox.addStretch(1)
+        scroll.setWidget(inner)
+        self._sync_all_platform_widgets()
+        return scroll
+
+    def _build_stream_orientation_bar(self) -> QHBoxLayout:
+        """One-click landscape & 9:16 vertical (TikTok / Instagram) stream resolution presets."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        for label, w, h, tip in (
+            ("Auto", 0, 0, "Follow canvas resolution"),
+            ("16:9 1080p", 1920, 1080, "Standard landscape 1920×1080"),
+            ("9:16 TikTok", 1080, 1920, "Vertical 1080×1920 for TikTok Live & Instagram Live"),
+            ("9:16 720p", 720, 1280, "Vertical 720×1280 for lower-bandwidth mobile streams"),
+        ):
+            btn = QPushButton(label)
+            btn.setToolTip(tip)
+            btn.setStyleSheet("padding: 3px 7px; font-size: 11px;")
+            btn.clicked.connect(
+                lambda _c=False, width=w, height=h: self._apply_stream_size_preset(width, height))
+            row.addWidget(btn)
+        return row
+
+    def _apply_stream_size_preset(self, width: int, height: int) -> None:
+        out = self.project.output
+        out.stream_w = int(width)
+        out.stream_h = int(height)
+        if hasattr(self, "stream_w_spin"):
+            self.stream_w_spin.blockSignals(True)
+            self.stream_w_spin.setValue(int(width))
+            self.stream_w_spin.blockSignals(False)
+        if hasattr(self, "stream_h_spin"):
+            self.stream_h_spin.blockSignals(True)
+            self.stream_h_spin.setValue(int(height))
+            self.stream_h_spin.blockSignals(False)
+        self._mark_dirty()
+        desc = f"{width}×{height}" if width and height else "Auto (canvas)"
+        self._status(f"Stream resolution preset: {desc}")
+
+    def _on_platform_toggled(self, platform_id: str, enabled: bool, source_view: dict | None = None) -> None:
+        self._ensure_platform_registry()
+        if self._platform_syncing:
+            return
+        target = self.project.output.target_for(platform_id)
+        target.enabled = bool(enabled)
+        # If enabled without credentials yet, open the credential drawer so the user can paste them.
+        if enabled and not target.publish_url() and source_view is not None:
+            source_view["expand_btn"].setChecked(True)
+            source_view["details"].setVisible(True)
+            focus_edit = source_view["server_edit"] if (
+                source_view["server_edit"] is not None
+                and not source_view["server_edit"].text().strip()
+            ) else source_view["key_edit"]
+            focus_edit.setFocus()
+        self.project.output.sync_legacy_stream_urls()
+        self._sync_legacy_stream_widgets_from_model()
+        self._sync_all_platform_widgets()
+        self._mark_dirty()
+        self._reapply_live_targets_if_streaming()
+
+    def _on_platform_creds_edited(self, platform_id: str, source_view: dict) -> None:
+        self._ensure_platform_registry()
+        if self._platform_syncing:
+            return
+        target = self.project.output.target_for(platform_id)
+        had_url = bool(target.publish_url())
+        if source_view["server_edit"] is not None:
+            target.server_url = source_view["server_edit"].text().strip()
+        target.stream_key = source_view["key_edit"].text().strip()
+        # First time valid credentials are entered, automatically arm the platform toggle.
+        if not had_url and target.publish_url() and not streaming.validate_stream_url(target.publish_url()):
+            target.enabled = True
+        self.project.output.sync_legacy_stream_urls()
+        self._sync_legacy_stream_widgets_from_model()
+        self._sync_all_platform_widgets(skip_view=source_view)
+        self._mark_dirty()
+
+    def _reapply_live_targets_if_streaming(self) -> None:
+        """Hot-update active multistream targets when a platform toggle flips during a live broadcast."""
+        if not getattr(self, "live", False) or self.engine is None:
+            return
+        urls = self.project.output.active_stream_urls()
+        if not urls:
+            # All platforms were toggled off while live -> stop streaming cleanly.
+            self.toggle_live()
+            return
+        valid = [u for u in urls if not streaming.validate_stream_url(u)]
+        if not valid:
+            return
+        attach = getattr(self.engine, "attach_rtmp", None)
+        if callable(attach) and attach(valid[0], valid[1:]):
+            self._status(f"Updated live stream targets ({len(valid)} active)")
+        else:
+            self.restart_engine()
+
+    def _sync_legacy_stream_widgets_from_model(self) -> None:
+        out = self.project.output
+        if hasattr(self, "rtmp_edit"):
+            self.rtmp_edit.blockSignals(True)
+            self.rtmp_edit.setText(out.rtmp_url)
+            self.rtmp_edit.blockSignals(False)
+        if hasattr(self, "stream_preset") and hasattr(self, "stream_key_edit"):
+            preset, key = streaming.split_url(out.rtmp_url)
+            self.stream_preset.blockSignals(True)
+            self.stream_preset.setCurrentIndex(max(0, self.stream_preset.findData(preset)))
+            self.stream_preset.blockSignals(False)
+            self.stream_key_edit.blockSignals(True)
+            if preset != "custom":
+                self.stream_key_edit.setText("" if credentials.has_reference(key) else key)
+            self.stream_key_edit.blockSignals(False)
+        if hasattr(self, "extra_list"):
+            self.extra_list.clear()
+            self.extra_list.addItems([config.redact_url(u) for u in out.rtmp_extra_urls])
+
+    def _sync_all_platform_widgets(self, *, skip_view: dict | None = None) -> None:
+        self._ensure_platform_registry()
+        if self._platform_syncing:
+            return
+        self._platform_syncing = True
+        try:
+            for pid in streaming.PLATFORM_ORDER:
+                spec = streaming.PLATFORMS[pid]
+                target = self.project.output.target_for(pid)
+                url = target.publish_url()
+                url_valid = bool(url) and not streaming.validate_stream_url(url)
+                live_state, live_err = self._platform_live_states.get(pid, ("", ""))
+
+                if live_state in ("live", "connecting", "waiting", "failed"):
+                    chip_state = live_state
+                    chip_text = {
+                        "live": "LIVE",
+                        "connecting": "CONNECTING",
+                        "waiting": "RETRY",
+                        "failed": "ERROR",
+                    }[live_state]
+                elif target.enabled and url_valid:
+                    chip_state = "ready"
+                    chip_text = "ARMED"
+                elif url_valid:
+                    chip_state = "setup"
+                    chip_text = "READY"
+                else:
+                    chip_state = "setup"
+                    chip_text = "SETUP"
+
+                armed = bool(target.enabled and url_valid)
+                badge_icon = platform_badge_icon(
+                    pid, 20, active=(armed or bool(live_state)), status=live_state)
+                pill_icon = platform_badge_icon(
+                    pid, 16, active=(armed or bool(live_state)), status=live_state)
+
+                for view in self._platform_card_views.get(pid, ()):
+                    view["badge"].setPixmap(badge_icon.pixmap(20, 20))
+                    card = view["card"]
+                    card.setProperty("armed", "true" if armed else "false")
+                    card.style().unpolish(card)
+                    card.style().polish(card)
+
+                    chip = view["status_chip"]
+                    chip.setText(chip_text)
+                    chip.setProperty("state", chip_state)
+                    chip.setToolTip(live_err or (config.redact_url(url) if url else spec.help_hint))
+                    chip.style().unpolish(chip)
+                    chip.style().polish(chip)
+
+                    toggle = view["toggle"]
+                    if toggle.isChecked() != bool(target.enabled):
+                        toggle.blockSignals(True)
+                        toggle.setChecked(bool(target.enabled))
+                        toggle.blockSignals(False)
+
+                    if view is not skip_view:
+                        if view["server_edit"] is not None:
+                            want_srv = target.server_url or spec.default_server
+                            if view["server_edit"].text() != want_srv:
+                                view["server_edit"].setText(want_srv)
+                        want_key = (
+                            "" if credentials.has_reference(target.stream_key) else target.stream_key)
+                        if view["key_edit"].text() != want_key:
+                            view["key_edit"].setText(want_key)
+
+                pill = self._platform_pills.get(pid)
+                if pill is not None:
+                    pill.setIcon(pill_icon)
+                    pill.setIconSize(QSize(16, 16))
+                    pill.setProperty("armed", "true" if armed else "false")
+                    pill.setProperty("liveState", live_state or "off")
+                    tip_state = chip_text if not live_err else f"{chip_text}: {live_err}"
+                    pill.setToolTip(
+                        f"{spec.label} ({tip_state}) — click to "
+                        f"{'toggle off' if armed else ('toggle on' if url_valid else 'configure key')}"
+                    )
+                    pill.style().unpolish(pill)
+                    pill.style().polish(pill)
+
+            if hasattr(self, "_sync_live_buttons"):
+                self._sync_live_buttons()
+        finally:
+            self._platform_syncing = False
+
+    def _stream_inspector_tab(self) -> QWidget:
+        """Compact multi-platform Stream inspector tab for the main Studio right panel."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(6)
+
+        header = QLabel("Toggle platforms to multistream from a single encode:")
+        header.setObjectName("muted")
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        layout.addWidget(self._build_platform_deck(compact=True), 1)
+
+        preset_lbl = QLabel("Stream orientation & resolution")
+        preset_lbl.setObjectName("muted")
+        preset_lbl.setStyleSheet("font-size: 11px; font-weight: 600;")
+        layout.addWidget(preset_lbl)
+        layout.addLayout(self._build_stream_orientation_bar())
+
+        self.inspector_live_button = QPushButton("Go Live")
+        self.inspector_live_button.setObjectName("liveCta")
+        self.inspector_live_button.clicked.connect(self.toggle_live)
+        layout.addWidget(self.inspector_live_button)
+
+        self.inspector_stream_status = QLabel("")
+        self.inspector_stream_status.setObjectName("muted")
+        self.inspector_stream_status.setWordWrap(True)
+        layout.addWidget(self.inspector_stream_status)
+        return page
+
+    def focus_stream_platform(self, platform_id: str) -> None:
+        """Open the Stream inspector and expand the credential drawer for ``platform_id``."""
+        self._ensure_platform_registry()
+        tabs = getattr(self, "side_tabs", None)
+        idx = getattr(self, "_stream_inspector_index", None)
+        if tabs is not None and idx is not None:
+            tabs.setCurrentIndex(idx)
+        for view in self._platform_card_views.get(platform_id, ()):
+            view["expand_btn"].setChecked(True)
+            view["details"].setVisible(True)
+            focus_edit = view["server_edit"] if (
+                view["server_edit"] is not None and not view["server_edit"].text().strip()
+            ) else view["key_edit"]
+            focus_edit.setFocus()
+            break
+
     def _stream_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        box = QGroupBox("Live stream")
+        layout.setSpacing(8)
+
+        # Multi-platform badges & toggles deck (YouTube, Twitch, TikTok, Kick, Facebook, Instagram, X, Rumble, Custom)
+        platforms_box = QGroupBox("Streaming platforms (multistream)")
+        p_layout = QVBoxLayout(platforms_box)
+        p_layout.setSpacing(6)
+        deck = self._build_platform_deck(compact=False)
+        deck.setMinimumHeight(210)
+        p_layout.addWidget(deck, 1)
+        p_layout.addLayout(self._build_stream_orientation_bar())
+        layout.addWidget(platforms_box, 1)
+
+        box = QGroupBox("Stream settings & manual RTMP / SRT")
         grid = QGridLayout(box)
         self.rtmp_edit = QLineEdit(self.project.output.rtmp_url)
         self.rtmp_edit.setPlaceholderText("rtmp://host/live/stream-key")
@@ -118,7 +528,7 @@ class OutputPanelMixin:
         grid.addLayout(self._make_format_override_row("stream", self._stream_format_changed), 3, 1, 1, 2)
         grid.addWidget(QLabel("Also publish to"), 4, 0)
         self.extra_list = QListWidget()
-        self.extra_list.setMaximumHeight(70)
+        self.extra_list.setMaximumHeight(60)
         self.extra_list.addItems([config.redact_url(u) for u in self.project.output.rtmp_extra_urls])
         grid.addWidget(self.extra_list, 4, 1, 1, 2)
         self.extra_edit = QLineEdit()
@@ -138,14 +548,13 @@ class OutputPanelMixin:
         self.stream_status = QLabel("")
         self.stream_status.setWordWrap(True)
         grid.addWidget(self.stream_status, 8, 0, 1, 3)
-        live_note = QLabel("The saved URL is used only while Go Live is on; "
+        live_note = QLabel("Saved URLs are used only while Go Live is on; "
                            "starting preview never publishes. A dropped connection is "
                            "retried after 1, 2, 4 \u2026 30 seconds.")
         live_note.setObjectName("muted")
         live_note.setWordWrap(True)
         grid.addWidget(live_note, 9, 0, 1, 3)
         layout.addWidget(box)
-        layout.addStretch(1)
         return page
 
     def _recording_group(self) -> QGroupBox:
@@ -265,6 +674,18 @@ class OutputPanelMixin:
         if self.engine is not None:
             self.restart_engine()
 
+    def _vcam_on_demand_changed(self, enabled: bool) -> None:
+        self.project.output.vcam_on_demand = bool(enabled)
+        self._mark_dirty()
+        if hasattr(self, "_sync_vcam_consumer_monitor"):
+            self._sync_vcam_consumer_monitor()
+
+    def _lan_watch_changed(self, enabled: bool) -> None:
+        self.project.output.lan_watch_enabled = bool(enabled)
+        self._mark_dirty()
+        if hasattr(self, "set_lan_watch_enabled"):
+            self.set_lan_watch_enabled(bool(enabled))
+
     def add_extra_destination(self, url: str) -> str:
         """Add a destination; returns "" or why it was refused."""
         url = url.strip()
@@ -297,23 +718,32 @@ class OutputPanelMixin:
             self.restart_engine()
 
     def update_stream_status(self) -> None:
-        label = getattr(self, "stream_status", None)
-        if label is None:
-            return
+        self._ensure_platform_registry()
         rows = self.engine.report.rtmp_targets if self.engine is not None else []
         icons = {"live": "\u25cf live", "connecting": "\u25cc connecting",
                  "waiting": "\u21bb reconnecting", "failed": "\u2715 failed", "off": "off"}
         lines = []
+        live_states: dict[str, tuple[str, str]] = {}
         for row in rows:
-            text = f"{icons.get(row['state'], row['state'])}  {row['url']}"
-            if row["state"] == "waiting" and row.get("retry_in_s"):
+            url_text = str(row.get("url") or "")
+            state = str(row.get("state") or "off")
+            err = str(row.get("error") or "")
+            pid = streaming.detect_platform(url_text)
+            live_states[pid] = (state, err)
+            text = f"{icons.get(state, state)}  {url_text}"
+            if state == "waiting" and row.get("retry_in_s"):
                 text += f"  (retry in {row['retry_in_s']:.0f} s)"
-            if row["error"] and row["state"] != "live":
-                text += f"\n    {row['error'][:140]}"
+            if err and state != "live":
+                text += f"\n    {err[:140]}"
             lines.append(text)
         joined = "\n".join(lines)
-        if label.text() != joined:
-            label.setText(joined)
+        for attr in ("stream_status", "inspector_stream_status"):
+            label = getattr(self, attr, None)
+            if label is not None and label.text() != joined:
+                label.setText(joined)
+        if live_states != self._platform_live_states:
+            self._platform_live_states = live_states
+            self._sync_all_platform_widgets()
 
     def _ai_effects_group(self) -> QGroupBox:
         """Compute device, person cut-out model, worker isolation and effect packs."""
@@ -528,11 +958,36 @@ class OutputPanelMixin:
         self.ndi_name_edit.editingFinished.connect(self._ndi_name_changed)
         grid2.addWidget(QLabel("NDI output"), 5, 0)
         grid2.addWidget(self.ndi_name_edit, 5, 1)
+        self.vcam_on_demand_check = QCheckBox(
+            "Wake camera only when an app uses the virtual camera (tray sleep)")
+        self.vcam_on_demand_check.setChecked(
+            bool(getattr(self.project.output, "vcam_on_demand", False)))
+        self.vcam_on_demand_check.setToolTip(
+            "Watches v4l2loopback consumer apps (Discord, Zoom, Chrome) and pauses "
+            "capture while hidden in the tray with zero consumers.")
+        self.vcam_on_demand_check.toggled.connect(self._vcam_on_demand_changed)
+        grid2.addWidget(self.vcam_on_demand_check, 6, 0, 1, 2)
+        self.lan_watch_check = QCheckBox(
+            "Enable driverless LAN viewer (/watch MJPEG over local HTTPS)")
+        self.lan_watch_check.setChecked(
+            bool(getattr(self.project.output, "lan_watch_enabled", False)))
+        self.lan_watch_check.setToolTip(
+            "Publishes a token-protected read-only MJPEG preview on the local network "
+            "for browsers, VLC or a second PC's OBS — no virtual camera driver required.")
+        self.lan_watch_check.toggled.connect(self._lan_watch_changed)
+        grid2.addWidget(self.lan_watch_check, 7, 0, 1, 2)
+        self.lan_watch_note = QLabel("")
+        self.lan_watch_note.setObjectName("muted")
+        self.lan_watch_note.setWordWrap(True)
+        self.lan_watch_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        grid2.addWidget(self.lan_watch_note, 8, 0, 1, 2)
         self.vcam_note = QLabel()
         self.vcam_note.setObjectName("muted")
         self.vcam_note.setWordWrap(True)
-        grid2.addWidget(self.vcam_note, 6, 0, 1, 2)
+        grid2.addWidget(self.vcam_note, 9, 0, 1, 2)
         self._update_vcam_note()
+        if hasattr(self, "_update_lan_watch_note"):
+            self._update_lan_watch_note()
         layout.addWidget(box2)
 
         encoder_box = QGroupBox("Video encoder")

@@ -15,6 +15,7 @@ through ``on_event(event, device_id, name)`` only.
 
 from __future__ import annotations
 
+import hmac
 import http.server
 import io
 import json
@@ -27,6 +28,7 @@ import time
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from . import PHONE_PORT
 from .auth import Pairing, clean_name
@@ -34,6 +36,7 @@ from .tls import ensure_certificate, fingerprint, lan_address
 
 MAX_BODY = 64 * 1024
 MAX_CONNECTIONS = 32
+MAX_WATCH_CLIENTS = 6
 HANDSHAKE_TIMEOUT_S = 15
 REQUEST_DEADLINE_S = 10.0
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -220,6 +223,60 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return None
         return self.server.service.pairing.check(credential.strip())
 
+    def _watch_authorized(self) -> bool:
+        service = self.server.service
+        if not service.watch_enabled:
+            return False
+        if self._device() is not None:
+            return True
+        query = parse_qs(urlsplit(self.path).query)
+        token = (query.get("token") or [""])[0]
+        return bool(token) and hmac.compare_digest(token, service.watch_token)
+
+    def _serve_mjpeg(self) -> None:
+        service = self.server.service
+        if not service.watch_enabled:
+            self._send(403, b"LAN viewer is disabled", "text/plain")
+            return
+        if not self._watch_authorized():
+            self._send(401, b"unauthorized", "text/plain")
+            return
+        if not service._acquire_watch_client():
+            self._send(503, b"too many LAN viewers connected", "text/plain")
+            return
+        boundary = b"anycamframe"
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header(
+                "Content-Type",
+                f"multipart/x-mixed-replace; boundary={boundary.decode()}",
+            )
+            self.end_headers()
+            last_seq = 0
+            while service.watch_enabled and service.running:
+                jpeg, seq = service._wait_watch_frame(last_seq, timeout=2.0)
+                if not service.watch_enabled or not service.running:
+                    break
+                if jpeg and seq != last_seq:
+                    last_seq = seq
+                    header = (
+                        b"--" + boundary + b"\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
+                    )
+                    self.wfile.write(header)
+                    self.wfile.write(jpeg)
+                    self.wfile.write(b"\r\n")
+                    self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            service._release_watch_client()
+
     # ----------------------------------------------------------------- routes
     def do_HEAD(self):  # noqa: N802 - stdlib name
         self.do_GET()
@@ -238,6 +295,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(401, {"error": "not paired"})
             reply = self.server.service.control("state", {}, device)
             return self._json(200 if "error" not in reply else 403, reply)
+        if path == "/api/stream.mjpeg":
+            if self.command == "HEAD":
+                if not self._watch_authorized():
+                    return self._send(401, b"", "text/plain")
+                return self._send(200, b"", "multipart/x-mixed-replace; boundary=anycamframe")
+            return self._serve_mjpeg()
+        if path == "/watch":
+            service = self.server.service
+            if not service.watch_enabled:
+                return self._send(403, b"LAN viewer is switched off in AnyCam.", "text/plain")
+            if not self._watch_authorized():
+                return self._send(401, b"Valid viewer token required.", "text/plain")
+            token = service.watch_token
+            html = (
+                "<!doctype html><html><head><meta charset='utf-8'>"
+                "<title>AnyCam LAN Viewer</title>"
+                "<style>html,body{margin:0;height:100%;background:#0b0d12;display:flex;"
+                "align-items:center;justify-content:center;color:#e2e8f0;font-family:sans-serif}"
+                "img{max-width:100vw;max-height:100vh;object-fit:contain;border-radius:8px}</style>"
+                f"</head><body><img src='/api/stream.mjpeg?token={token}' alt='AnyCam live'></body></html>"
+            ).encode("utf-8")
+            return self._send(200, html, "text/html; charset=utf-8")
         static = STATIC.get(path)
         if static is None:
             return self._send(404, b"not found", "text/plain")
@@ -334,6 +413,14 @@ class PhoneService:
         # (set by the window) runs each request on the UI thread.
         self.control_enabled = False
         self.control_handler: Callable[[str, dict, str], dict] | None = None
+        # Driverless read-only LAN MJPEG viewer (/watch): off by default.
+        self.watch_enabled = False
+        self.watch_token = secrets.token_urlsafe(16)
+        self._watch_cond = threading.Condition()
+        self._watch_jpeg = b""
+        self._watch_seq = 0
+        self._watch_last_encode = 0.0
+        self._watch_clients = 0
 
     # -------------------------------------------------------------- lifecycle
     @property
@@ -367,7 +454,10 @@ class PhoneService:
     def stop(self) -> None:
         with self._lock:
             self._stopped = True
+            self.watch_enabled = False
             httpd, self._httpd = self._httpd, None
+        with self._watch_cond:
+            self._watch_cond.notify_all()
         if httpd is not None:
             httpd.shutdown()
             httpd.server_close()
@@ -393,6 +483,63 @@ class PhoneService:
 
     def page_url(self) -> str:
         return f"https://{_format_host(self.host)}:{self.port}/"
+
+    def watch_url(self) -> str:
+        return f"https://{_format_host(self.host)}:{self.port}/watch?token={self.watch_token}"
+
+    def watch_mjpeg_url(self) -> str:
+        return f"https://{_format_host(self.host)}:{self.port}/api/stream.mjpeg?token={self.watch_token}"
+
+    @property
+    def watch_clients(self) -> int:
+        with self._watch_cond:
+            return self._watch_clients
+
+    def _acquire_watch_client(self) -> bool:
+        with self._watch_cond:
+            if self._watch_clients >= MAX_WATCH_CLIENTS:
+                return False
+            self._watch_clients += 1
+            return True
+
+    def _release_watch_client(self) -> None:
+        with self._watch_cond:
+            self._watch_clients = max(0, self._watch_clients - 1)
+
+    def _wait_watch_frame(self, last_seq: int, timeout: float = 2.0) -> tuple[bytes, int]:
+        with self._watch_cond:
+            if self._watch_seq == last_seq and self.watch_enabled and self.running:
+                self._watch_cond.wait(timeout=timeout)
+            return self._watch_jpeg, self._watch_seq
+
+    def push_watch_frame(self, raw: bytes, width: int, height: int, fmt: str = "RGBA",
+                         *, max_fps: float = 15.0) -> None:
+        """Encode and broadcast a preview frame to active LAN /watch viewers (zero cost when idle)."""
+        if not self.watch_enabled:
+            return
+        with self._watch_cond:
+            if self._watch_clients <= 0:
+                return
+            now = time.monotonic()
+            if max_fps > 0 and (now - self._watch_last_encode) < (1.0 / max_fps):
+                return
+            self._watch_last_encode = now
+        try:
+            from PIL import Image
+
+            mode = "RGBA" if fmt == "RGBA" else "RGB"
+            img = Image.frombytes(mode, (int(width), int(height)), raw)
+            if mode == "RGBA":
+                img = img.convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=78)
+            jpeg = buf.getvalue()
+        except Exception:  # noqa: BLE001
+            return
+        with self._watch_cond:
+            self._watch_jpeg = jpeg
+            self._watch_seq += 1
+            self._watch_cond.notify_all()
 
     def emit(self, event: str, device: str, detail: str = "") -> None:
         if self.on_event is None:

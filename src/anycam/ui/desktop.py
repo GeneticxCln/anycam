@@ -3,7 +3,8 @@ from __future__ import annotations
 
 
 
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QLineEdit,
@@ -16,6 +17,34 @@ from .theme import STYLE  # noqa: F401
 from .layout_history import LayoutHistory  # noqa: F401
 from .preview import PreviewWidget, _PreviewOverlay  # noqa: F401
 from .dialogs import CameraGridDialog, OverlayDialog, _slider_row  # noqa: F401
+
+
+_TRAY_BADGE_COLORS = {
+    "idle": "#64748b",       # slate grey
+    "live": "#22c55e",       # live green
+    "bypass": "#f59e0b",     # amber: live with effects bypassed
+    "recording": "#f43f5e",  # crimson: recording active
+}
+
+
+def _badged_tray_icon(base: QIcon, state: str) -> QIcon:
+    """Overlay a crisp status dot onto the base tray icon (grey/green/amber/red)."""
+    size = 32
+    pix = base.pixmap(size, size)
+    if pix.isNull():
+        pix = QPixmap(size, size)
+        pix.fill(Qt.GlobalColor.transparent)
+    out = QPixmap(pix)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    dot = QRectF(size - 11.5, size - 11.5, 10.0, 10.0)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#0b0d12"))
+    painter.drawEllipse(dot.adjusted(-1.5, -1.5, 1.5, 1.5))
+    painter.setBrush(QColor(_TRAY_BADGE_COLORS.get(state, _TRAY_BADGE_COLORS["idle"])))
+    painter.drawEllipse(dot)
+    painter.end()
+    return QIcon(out)
 
 
 class DesktopMixin:
@@ -32,6 +61,8 @@ class DesktopMixin:
             icon = self.windowIcon()
             if icon.isNull():
                 icon = QIcon.fromTheme("camera-web", QIcon.fromTheme("camera-video"))
+            self._tray_base_icon = icon
+            self._tray_state = ""
             tray = QSystemTrayIcon(icon, self)
             tray.setToolTip("AnyCam")
             menu = QMenu(self)
@@ -41,12 +72,73 @@ class DesktopMixin:
             tray.activated.connect(self._tray_activated)
             tray.show()
             self._tray = tray
+            self._update_tray_status()
         if self._global_shortcuts is None:
             self._global_shortcuts = shortcuts.GlobalShortcuts(
                 self._on_global_shortcut, log=self.log_event,
                 on_state=self._update_global_shortcuts_label)
             self._global_shortcuts.start()
         self._update_global_shortcuts_label()
+
+    def _tray_status_key(self) -> str:
+        if getattr(self, "recording", False):
+            return "recording"
+        if getattr(self, "engine", None) is None:
+            return "idle"
+        if getattr(self, "_effects_bypassed", False):
+            return "bypass"
+        return "live"
+
+    def _update_tray_status(self) -> None:
+        tray = getattr(self, "_tray", None)
+        if tray is None:
+            return
+        state = self._tray_status_key()
+        if state == getattr(self, "_tray_state", ""):
+            return
+        self._tray_state = state
+        base = getattr(self, "_tray_base_icon", None) or self.windowIcon()
+        if base is not None and not base.isNull():
+            tray.setIcon(_badged_tray_icon(base, state))
+        labels = {
+            "idle": "AnyCam — idle",
+            "live": "AnyCam — live",
+            "bypass": "AnyCam — live (effects bypassed)",
+            "recording": "AnyCam — recording",
+        }
+        tray.setToolTip(labels.get(state, "AnyCam"))
+
+    def toggle_effects_bypass(self) -> bool:
+        """Temporarily bypass all layer effects live, or restore them."""
+        from dataclasses import asdict
+
+        from ..model import Effects
+
+        bypassed = not bool(getattr(self, "_effects_bypassed", False))
+        self._effects_bypassed = bypassed
+        saved = getattr(self, "_bypass_saved_effects", None)
+        if saved is None:
+            saved = self._bypass_saved_effects = {}
+        if bypassed:
+            saved.clear()
+            for scene in self.project.scenes:
+                for layer in scene.layers:
+                    saved[layer.id] = asdict(layer.effects)
+                    layer.effects = Effects()
+            self._status("Effects bypassed")
+        else:
+            for scene in self.project.scenes:
+                for layer in scene.layers:
+                    if layer.id in saved:
+                        layer.effects = Effects.from_dict(saved[layer.id])
+            saved.clear()
+            self._status("Effects restored")
+        if hasattr(self, "_sync_effects_controls"):
+            self._sync_effects_controls()
+        if self.engine is not None:
+            self.restart_engine()
+        self._update_tray_status()
+        return bypassed
 
     def _stop_desktop_integration(self) -> None:
         tray, self._tray = self._tray, None
@@ -81,6 +173,8 @@ class DesktopMixin:
         for label, checked, slot in (
                 ("Virtual camera", self.vcam_on, self.toggle_vcam),
                 ("Record", self.recording, self.toggle_record),
+                ("Bypass effects", bool(getattr(self, "_effects_bypassed", False)),
+                 self.toggle_effects_bypass),
                 ("Mute microphone", bool(self.project.audio.mic_muted), self.toggle_mic_mute)):
             action = menu.addAction(label, slot)
             action.setCheckable(True)

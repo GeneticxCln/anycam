@@ -463,10 +463,23 @@ class SceneMixin:
         before = self._layout_snapshot()
         arranged = arrange(self.scene, preset)
         self.scene.layout = preset.key
+        # Switch canvas orientation automatically when entering/leaving vertical TikTok layouts.
+        out = self.project.output
+        cur_w, cur_h = int(out.canvas_w), int(out.canvas_h)
+        target_size: tuple[int, int] | None = None
+        if preset.canvas_size is not None:
+            if cur_w >= cur_h:
+                self._last_landscape_size = (cur_w, cur_h)
+            if (cur_w, cur_h) != preset.canvas_size:
+                target_size = preset.canvas_size
+        elif cur_h > cur_w:
+            target_size = getattr(self, "_last_landscape_size", None) or (1920, 1080)
+        if target_size is not None and hasattr(self, "set_output_format"):
+            self.set_output_format(target_size[0], target_size[1], int(out.fps))
         self._refresh_layers()
         if arranged:
             self._record_history(before)
-        if self.engine is not None and arranged:
+        if self.engine is not None and arranged and target_size is None:
             # A layout only repositions existing pads.  Rebuilding the graph
             # would tear down every capture (and the vcam tap) mid-stream,
             # which is what blanked Discord on a layout switch.  Push the new

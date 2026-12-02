@@ -30,10 +30,15 @@ class LayoutPreset:
     label: str
     boxes: tuple[Box, ...]
     short: str = ""
+    canvas_size: tuple[int, int] | None = None
 
     @property
     def cells(self) -> int:
         return len(self.boxes)
+
+    @property
+    def is_vertical(self) -> bool:
+        return bool(self.canvas_size and self.canvas_size[1] > self.canvas_size[0])
 
 
 def _axis(length: float, count: int, gap: float) -> tuple[float, float]:
@@ -95,6 +100,12 @@ LAYOUT_PRESETS = (
                  tuple(grid_boxes(2, 2)), short="2×2"),
     LayoutPreset("pip", "Big + small camera (picture in picture)",
                  ((0.0, 0.0, 1.0, 1.0), (0.66, 0.60, 0.32, 0.38)), short="PiP"),
+    LayoutPreset("tiktok", "TikTok · 9:16 vertical full screen",
+                 ((0.0, 0.0, 1.0, 1.0),), short="TikTok\n9:16",
+                 canvas_size=(1080, 1920)),
+    LayoutPreset("tiktok-split", "TikTok · 9:16 top camera + bottom screen",
+                 tuple(grid_boxes(1, 2)), short="TikTok\n2-stack",
+                 canvas_size=(1080, 1920)),
 )
 
 PRESETS_BY_KEY = {preset.key: preset for preset in LAYOUT_PRESETS}

@@ -356,7 +356,8 @@ def test_only_one_program_preview_and_layout_thumbnails(app):
         assert len(window.findChildren(PreviewWidget)) == 1
         assert not hasattr(window, "grid")
         assert list(window.layout_buttons) == [
-            "full", "split-2", "three-up", "three-across", "grid-2x2", "pip"]
+            "full", "split-2", "three-up", "three-across", "grid-2x2", "pip",
+            "tiktok", "tiktok-split"]
         assert not hasattr(window, "scene_layout_combo")
     finally:
         _close(window, app)
@@ -896,7 +897,7 @@ def test_sidebar_is_layouts_effects_scenes_and_settings_is_a_window(app):
     try:
         names = [window.side_tabs.tabText(index)
                  for index in range(window.side_tabs.count())]
-        assert names == ["Layouts", "Effects", "Stage", "Scenes"]
+        assert names == ["Layouts", "Effects", "Stage", "Scenes", "Stream"]
         assert window._settings is not None
         assert not window._settings.isVisible()
 

@@ -34,10 +34,15 @@ class EngineMixin:
         if missing:
             self._lost_cameras.update(missing)
             self._camera_watch.start()
-        if not safemode.active() and any(layer.kind == "phone" for scene in self.project.scenes
-                                         for layer in scene.layers):
-            # A saved scene with a phone: listen so the phone can reconnect.
+        if not safemode.active() and (
+                any(layer.kind == "phone" for scene in self.project.scenes
+                    for layer in scene.layers)
+                or (bool(getattr(self.project.output, "lan_watch_enabled", False))
+                    and not self.headless)):
+            # A saved scene with a phone or enabled LAN viewer: listen on start.
             self._phone_link(quiet=True)
+            if hasattr(self, "_update_lan_watch_note"):
+                self._update_lan_watch_note()
         if not self._ensure_screen_sessions():
             return
         self.project.output.canvas_w = self._even(self.width_spin.value())
@@ -86,6 +91,9 @@ class EngineMixin:
         self._crop_preview_layer_id = crop_preview
         candidate = None
         crashguard.stage("building the canvas and preview")
+        live_urls = self._resolved_stream_urls() if (self.live and hasattr(self, "_resolved_stream_urls")) else []
+        primary_rtmp = live_urls[0] if live_urls else (self.project.output.rtmp_url if self.live else None)
+        extra_rtmps = live_urls[1:] if len(live_urls) > 1 else (self.project.output.rtmp_extra_urls if self.live else None)
         try:
             candidate = AnyCamEngine(
                 self.project,
@@ -99,8 +107,8 @@ class EngineMixin:
                 # the microphone is off) so its muxer never waits on a dead pad.
                 audio=self._project_needs_audio(recorder),
                 # Only an explicit Go Live publishes; a saved URL is inert.
-                rtmp=self.project.output.rtmp_url if self.live else None,
-                rtmp_extra=self.project.output.rtmp_extra_urls if self.live else None,
+                rtmp=primary_rtmp,
+                rtmp_extra=extra_rtmps,
                 screen_fds=self._screen_fds(),
                 screen_sizes=self._screen_sizes(),
                 preview_crop_layer=crop_preview,
@@ -239,6 +247,8 @@ class EngineMixin:
             self._schedule_pool_sweeps()
         self.status_chip.setText("STOPPED")
         self.start_button.setText("Start preview")
+        if hasattr(self, "_update_tray_status"):
+            self._update_tray_status()
         if clear_preview:
             self.preview.set_gpu_live(False)
             self.preview.image = None
@@ -548,6 +558,9 @@ class EngineMixin:
                 channels = 4 if fmt == "RGBA" else 3
                 self.feed_motion(np.frombuffer(raw, np.uint8).reshape(height, width, channels),
                                  time.monotonic())
+        phone = getattr(self, "_phone_service", None)
+        if phone is not None and phone.watch_enabled and phone.watch_clients > 0:
+            phone.push_watch_frame(raw, width, height, fmt)
 
     def _update_source_status(self) -> None:
         """A running canvas is not proof that its inputs are fresh."""

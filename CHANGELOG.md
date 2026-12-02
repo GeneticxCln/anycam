@@ -2,6 +2,22 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.8.0 - 2026-12-02
+
+- **Multi-platform streaming & TikTok Live integration:**
+  - Added first-class **TikTok Live** support (editable regional RTMPS Server URL + masked Stream Key from TikTok LIVE Center) alongside **YouTube, Twitch, Kick, Facebook, Instagram, X (Twitter), Rumble, and Custom RTMP/SRT** in a unified `PLATFORMS` catalog (`src/anycam/streaming.py`).
+  - Added keyring-protected `OutputConfig.stream_targets` (`StreamTarget`, `credentials.protect_value`, `scrub_secrets_in_file`) with seamless migration from legacy `rtmp_url`/`rtmp_extra_urls`.
+  - Added an always-visible **PLATFORMS** badge toggle strip inside the main Studio monitor card, a dedicated **Stream** tab on the left vector-icon rail and Right Inspector, 2× HiDPI `QPainter` brand badges (`platform_badge_icon`), modern pill switches (`ToggleSwitch`), live per-platform status badges (`ARMED` / `LIVE` / `RETRY` / `ERROR`), hot-toggling during live broadcasts, and one-click `9:16` vertical resolution presets (`1080×1920`, `720×1280`).
+- **TikTok 9:16 vertical layouts:**
+  - Added **`TikTok 9:16`** (vertical full screen) and **`TikTok 2-stack`** (top camera + bottom screen/gameplay) presets to `LAYOUT_PRESETS` with distinct 9:16 phone-frame thumbnails; selecting a TikTok layout automatically switches the canvas to `1080×1920` and returning to a landscape layout restores your prior landscape resolution. Added `1080×1920 (9:16)` and `720×1280 (9:16)` to the top-bar resolution picker.
+- **On-demand virtual camera wake/sleep & smart tray:**
+  - Added `LoopbackConsumerMonitor` (`src/anycam/engine/outputs/loopback_watch.py`) using kernel `V4L2_EVENT_PRI_CLIENT_USAGE` (`VIDIOC_SUBSCRIBE_EVENT` + `poll(POLLPRI)` + `VIDIOC_DQEVENT`) with `/proc/<pid>/fd` fallback and opt-in **Sleep camera when idle in tray (wake on demand)** in Settings → Output.
+  - Added status-badged tray icons (idle grey, live green, bypassed amber, recording crimson) and live **Bypass effects** in the tray menu.
+- **Image quality, driverless LAN viewer & latency benchmark:**
+  - Upgraded `touchup:night` with luminance-gated motion-adaptive temporal shadow denoising (preserving bright highlights without ghosting) and `touchup:smooth` with an ITU-R BT.601 YCbCr skin-tone mask + YuNet eye/mouth landmark preservation.
+  - Added opt-in token-protected driverless LAN browser / MJPEG viewer (`/watch` and `/api/stream.mjpeg` over local HTTPS, off by default, capped at 6 clients, zero-cost when idle).
+  - Added `anycam bench` CLI visual-barcode glass-to-glass latency benchmark (`--width`, `--height`, `--fps`, `--filter`, `--canvas`, `--vcam`, `--json`).
+
 ## 1.7.0 - 2026-12-02
 
 - **Obsidian Broadcast Pro UI redesign:**

@@ -131,6 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[0] == "soak":
         from .soak import main as soak_main
         return soak_main(argv[1:])
+    if argv[0] == "bench":
+        from .bench import main as bench_main
+        return bench_main(argv[1:])
     parser = argparse.ArgumentParser(prog="anycam", description="AnyCam virtual camera studio")
     parser.add_argument("--version", action="version", version=f"AnyCam {config.VERSION}")
     sub = parser.add_subparsers(dest="command")
@@ -158,6 +161,10 @@ def main(argv: list[str] | None = None) -> int:
     soak = sub.add_parser("soak", help="long-run acceptance test (drops + memory)")
     soak.add_argument("soak_args", nargs=argparse.REMAINDER)
     soak.set_defaults(func=lambda a: __import__("anycam.soak", fromlist=["main"]).main(a.soak_args))
+
+    bench = sub.add_parser("bench", help="end-to-end visual-barcode latency benchmark")
+    bench.add_argument("bench_args", nargs=argparse.REMAINDER)
+    bench.set_defaults(func=lambda a: __import__("anycam.bench", fromlist=["main"]).main(a.bench_args))
 
     demo = sub.add_parser("demo", help="headless camera -> composition -> MP4 / vcam")
     demo.add_argument("demo_args", nargs=argparse.REMAINDER)

@@ -581,6 +581,20 @@ QLabel#settingsPageTitle {{ color: {title_color}; font-size: 18px; font-weight: 
 QLabel#settingsPageSub {{ color: {p.muted}; font-size: 12px; }}
 QFrame#personalityPreview {{ background: {p.surface}; border: 1px solid {p.accent}; border-radius: {r}px; }}
 QLabel#personalityTitle {{ color: {title_color}; font-size: 16px; font-weight: 700; }}
+QFrame#streamPlatformBar {{ background: {p.input_bg}; border: 1px solid {p.border}; border-radius: {r_small + 1}px; }}
+QPushButton#platformPill {{ background: {p.surface}; border: 1px solid {p.button_border}; border-radius: 13px; padding: 3px 9px 3px 6px; color: {p.muted}; font-size: 11px; font-weight: 600; }}
+QPushButton#platformPill:hover {{ border-color: {p.accent}; color: {p.text}; }}
+QPushButton#platformPill[armed="true"] {{ background: {p.selected_bg}; border: 1.5px solid {p.accent}; color: {p.text}; }}
+QPushButton#platformPill[liveState="live"] {{ background: {p.selected_bg}; border: 1.5px solid #22c55e; color: {p.text}; }}
+QPushButton#platformPill[liveState="connecting"], QPushButton#platformPill[liveState="waiting"] {{ background: {p.selected_bg}; border: 1.5px solid #f59e0b; color: {p.text}; }}
+QPushButton#platformPill[liveState="failed"] {{ background: {p.danger_bg}; border: 1.5px solid #f43f5e; color: {p.text}; }}
+QFrame#platformCard {{ background: {p.input_bg}; border: 1px solid {p.border}; border-radius: {r_small + 2}px; }}
+QFrame#platformCard[armed="true"] {{ border: 1.5px solid {p.accent}; }}
+QLabel#platformStatusChip {{ background: {p.button_bg}; border: 1px solid {p.border}; border-radius: 8px; padding: 1px 6px; color: {p.muted}; font-size: 10px; font-weight: 700; letter-spacing: 0.4px; }}
+QLabel#platformStatusChip[state="ready"] {{ background: {p.selected_bg}; border-color: {p.accent}; color: {p.accent}; }}
+QLabel#platformStatusChip[state="live"] {{ background: rgba(34, 197, 94, 0.16); border-color: #22c55e; color: #22c55e; }}
+QLabel#platformStatusChip[state="connecting"], QLabel#platformStatusChip[state="waiting"] {{ background: rgba(245, 158, 11, 0.16); border-color: #f59e0b; color: #f59e0b; }}
+QLabel#platformStatusChip[state="failed"] {{ background: {p.danger_bg}; border-color: #f43f5e; color: {record_active_text}; }}
 """
 
 

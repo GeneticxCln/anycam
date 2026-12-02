@@ -274,6 +274,28 @@ def protect(text: str, stream: bool = False, label: str = "AnyCam secret") -> st
     return "".join(pieces)
 
 
+def protect_value(value: str, label: str = "AnyCam secret") -> str:
+    """Move a standalone secret string (such as a stream key) to the keyring."""
+    global _warned_inline
+    text = (value or "").strip()
+    if not text or REF.fullmatch(text):
+        return text
+    store = get_store()
+    secret_id = _known_ids.get(text)
+    if secret_id is not None and store.lookup(secret_id) != text:
+        secret_id = None
+    if secret_id is None:
+        new_id = str(uuid.uuid4())
+        if not store.store(new_id, label, text):
+            if not _warned_inline:
+                _warned_inline = True
+                print("[credentials] no working keyring: stream keys and passwords stay in the "
+                      f"project file ({store.error or 'not available'})", file=sys.stderr, flush=True)
+            return text
+        _known_ids[text] = secret_id = new_id
+    return "${secret:" + secret_id + "}"
+
+
 def known_secrets() -> list[str]:
     """Every secret value this run has stored or revealed (for masking in the log)."""
     return list(_known_ids)

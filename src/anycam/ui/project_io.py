@@ -415,6 +415,8 @@ class ProjectIOMixin:
             key if preset != "custom" and not credentials.has_reference(key) else ""))
         self.extra_list.clear()
         self.extra_list.addItems([config.redact_url(u) for u in out.rtmp_extra_urls])
+        if hasattr(self, "_sync_all_platform_widgets"):
+            self._sync_all_platform_widgets()
         quietly(self.record_dir_edit, lambda w: w.setText(out.record_dir))
         quietly(self.record_bitrate, lambda w: w.setValue(out.record_bitrate_kbps))
         quietly(self.record_min_free, lambda w: w.setValue(out.record_min_free_mb))
@@ -430,6 +432,16 @@ class ProjectIOMixin:
             quietly(self.vcam_pw_count, lambda w: w.setValue(int(out.vcam_pipewire_count)))
         if hasattr(self, "ndi_name_edit"):
             quietly(self.ndi_name_edit, lambda w: w.setText(str(out.ndi_name or "")))
+        if hasattr(self, "vcam_on_demand_check"):
+            quietly(self.vcam_on_demand_check, lambda w: w.setChecked(bool(out.vcam_on_demand)))
+        if hasattr(self, "_sync_vcam_consumer_monitor"):
+            self._sync_vcam_consumer_monitor()
+        if hasattr(self, "lan_watch_check"):
+            quietly(self.lan_watch_check, lambda w: w.setChecked(bool(out.lan_watch_enabled)))
+        if self._phone_service is not None:
+            self._phone_service.watch_enabled = bool(out.lan_watch_enabled)
+        if hasattr(self, "_update_lan_watch_note"):
+            self._update_lan_watch_note()
         self._update_record_free()
         quietly(self.effects_isolated_check, lambda w: w.setChecked(out.effects_isolated))
         effect_worker.set_isolation(out.effects_isolated)

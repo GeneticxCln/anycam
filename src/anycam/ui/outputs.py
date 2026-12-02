@@ -25,24 +25,54 @@ from .dialogs import CameraGridDialog, OverlayDialog, _slider_row  # noqa: F401
 class OutputsMixin:
     """Recording, streaming, the virtual camera and snapshots."""
 
+    def _resolved_stream_urls(self) -> list[str]:
+        """Collect all active stream URLs from enabled platform toggles and manual RTMP/extra fields."""
+        urls: list[str] = list(self.project.output.active_stream_urls())
+        manual = self.rtmp_edit.text().strip() if hasattr(self, "rtmp_edit") else ""
+        if manual and manual not in urls:
+            # Manual RTMP edit takes precedence as primary if user typed directly into rtmp_edit.
+            if not urls:
+                urls.append(manual)
+            else:
+                urls.insert(0, manual)
+        for extra in getattr(self.project.output, "rtmp_extra_urls", ()):
+            clean = (extra or "").strip()
+            if clean and clean not in urls:
+                urls.append(clean)
+        return urls
+
     def _sync_live_buttons(self) -> None:
-        label = "Stop stream" if self.live else "Go Live"
+        urls = self._resolved_stream_urls()
+        count = len([u for u in urls if not streaming.validate_stream_url(u)])
+        suffix = f" ({count})" if count >= 2 else ""
+        label = f"Stop stream{suffix}" if self.live else f"Go Live{suffix}"
         if hasattr(self, "live_button"):
             self.live_button.setText(label)
         top_btn = getattr(self, "topbar_live_button", None)
         if top_btn is not None:
-            top_btn.setText("Stop live" if self.live else "Go Live")
+            top_btn.setText(f"Stop live{suffix}" if self.live else f"Go Live{suffix}")
+        insp_btn = getattr(self, "inspector_live_button", None)
+        if insp_btn is not None:
+            insp_btn.setText(label)
 
     def toggle_live(self) -> None:
         """Start/stop publishing without touching preview or recording."""
-        url = self.rtmp_edit.text().strip()
+        urls = self._resolved_stream_urls()
+        url = urls[0] if urls else ""
+        extras = urls[1:] if len(urls) > 1 else []
         if not self.live and not url:
-            self._status("Set an RTMP URL before going live")
+            self._status("Enable and configure a streaming platform (or RTMP URL) before going live")
+            tabs = getattr(self, "side_tabs", None)
+            idx = getattr(self, "_stream_inspector_index", None)
+            if tabs is not None and idx is not None:
+                tabs.setCurrentIndex(idx)
             return
-        problem = streaming.validate_stream_url(url) if not self.live else ""
-        if problem:
-            self._status(f"Cannot go live: {problem}")
-            return
+        if not self.live:
+            for candidate in urls:
+                problem = streaming.validate_stream_url(candidate)
+                if problem:
+                    self._status(f"Cannot go live: {problem}")
+                    return
         self.live = not self.live
         self._sync_live_buttons()
         if self.engine is not None:
@@ -53,9 +83,11 @@ class OutputsMixin:
                     callable(attach)
                     and (not needs_audio or self.engine.audio_mixer is not None)
                 )
-                if can_live_attach and attach(url, list(self.project.output.rtmp_extra_urls)):
+                if can_live_attach and attach(url, list(extras)):
                     self._rtmp_error_shown = ""
-                    self._status(f"Publishing to {config.redact_url(url)}")
+                    target_desc = (
+                        f"{len(urls)} platforms" if len(urls) > 1 else config.redact_url(url))
+                    self._status(f"Publishing to {target_desc}")
                     return
                 if can_live_attach and getattr(self.engine.report, "rtmp_error", ""):
                     err = self.engine.report.rtmp_error
@@ -68,7 +100,9 @@ class OutputsMixin:
                     self.live = False
                     self._sync_live_buttons()
                     return
-                self._status(f"Publishing to {config.redact_url(url)}")
+                target_desc = (
+                    f"{len(urls)} platforms" if len(urls) > 1 else config.redact_url(url))
+                self._status(f"Publishing to {target_desc}")
             else:
                 detach = getattr(self.engine, "detach_rtmp", None)
                 if callable(detach) and detach():
@@ -80,7 +114,9 @@ class OutputsMixin:
                 self._status("Stream stopped")
         else:
             if self.live:
-                self._status(f"Will publish to {config.redact_url(url)} when preview starts")
+                target_desc = (
+                    f"{len(urls)} platforms" if len(urls) > 1 else config.redact_url(url))
+                self._status(f"Will publish to {target_desc} when preview starts")
             else:
                 self._status("Stream stopped")
 
@@ -503,6 +539,8 @@ class OutputsMixin:
         self._note_vcam_backend(output)
         if not self.headless and getattr(output, "publishes_v4l2", True):
             self.ensure_vcam_visible(device)
+        if bool(getattr(self.project.output, "vcam_on_demand", False)):
+            self._sync_vcam_consumer_monitor()
         return True
 
     def _recover_vcam(self) -> bool:
@@ -601,6 +639,7 @@ class OutputsMixin:
                 pass
 
     def _finish_vcam_output(self) -> None:
+        self._stop_vcam_consumer_monitor()
         self._stop_extra_vcams()
         output = self._vcam_output
         self._vcam_output = None
@@ -610,6 +649,83 @@ class OutputsMixin:
         report = self._run_with_ui(output.stop, allow_closing=True) or {}
         if isinstance(report, dict) and report.get("error"):
             self._status(str(report["error"]))
+
+    # ---------------------------------------- on-demand loopback wake/sleep
+    def _sync_vcam_consumer_monitor(self) -> None:
+        """Start or stop watching v4l2loopback consumer apps when on-demand mode is enabled."""
+        from ..engine.outputs.loopback_watch import LoopbackConsumerMonitor
+
+        wanted = (
+            bool(getattr(self.project.output, "vcam_on_demand", False))
+            and not getattr(self, "headless", False)
+            and not getattr(self, "_closing", False)
+        )
+        if not wanted:
+            self._stop_vcam_consumer_monitor()
+            return
+        device = self.project.output.vcam_device or config.loopback_device()
+        current = getattr(self, "_vcam_consumer_monitor", None)
+        if current is not None and current.device == device:
+            return
+        self._stop_vcam_consumer_monitor()
+        self._vcam_consumer_count = 0
+        self._vcam_idle_since = 0.0
+        self._vcam_consumer_dirty = False
+        monitor = LoopbackConsumerMonitor(device, self._on_vcam_consumer_event)
+        monitor.start()
+        self._vcam_consumer_monitor = monitor
+        timer = getattr(self, "_vcam_on_demand_timer", None)
+        if timer is None:
+            from PySide6.QtCore import QTimer
+            timer = self._vcam_on_demand_timer = QTimer(self)
+            timer.timeout.connect(self._poll_vcam_on_demand)
+        if not timer.isActive():
+            timer.start(400)
+
+    def _stop_vcam_consumer_monitor(self) -> None:
+        timer = getattr(self, "_vcam_on_demand_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+        monitor = getattr(self, "_vcam_consumer_monitor", None)
+        self._vcam_consumer_monitor = None
+        self._vcam_consumer_dirty = False
+        self._vcam_idle_since = 0.0
+        if monitor is not None:
+            monitor.stop()
+
+    def _on_vcam_consumer_event(self, count: int) -> None:
+        """Called on the watcher thread when external consumer count changes."""
+        self._vcam_consumer_count = max(0, int(count))
+        self._vcam_consumer_dirty = True
+
+    def _poll_vcam_on_demand(self) -> None:
+        """Apply on-demand wake/sleep decisions safely on the Qt GUI thread."""
+        if not bool(getattr(self.project.output, "vcam_on_demand", False)):
+            return
+        if getattr(self, "_closing", False) or getattr(self, "_ui_blocked", 0):
+            return
+        count = int(getattr(self, "_vcam_consumer_count", 0))
+        if getattr(self, "_vcam_consumer_dirty", False):
+            self._vcam_consumer_dirty = False
+            self.log_event(f"virtual camera consumers: {count}")
+        if count > 0:
+            self._vcam_idle_since = 0.0
+            if self.engine is None and self.vcam_on:
+                self.log_event("virtual camera consumer connected: waking capture engine")
+                self.start_engine()
+        else:
+            # Only sleep automatically while hidden in the tray (never interrupt an open studio).
+            in_tray = (not self.isVisible()) or self.isMinimized()
+            if (in_tray and self.engine is not None and not self.recording and not self.live):
+                now = time.monotonic()
+                if not getattr(self, "_vcam_idle_since", 0.0):
+                    self._vcam_idle_since = now
+                elif now - self._vcam_idle_since >= 2.5:
+                    self._vcam_idle_since = 0.0
+                    self.log_event("virtual camera idle in tray: sleeping capture engine")
+                    self.stop_engine()
+            else:
+                self._vcam_idle_since = 0.0
 
     def toggle_record(self) -> None:
         if self.recording:

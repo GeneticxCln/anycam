@@ -42,9 +42,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import config
+from . import config, streaming
 from .ui import startup, theme
-from .ui.studio_widgets import LedMeterWidget, studio_icon
+from .ui.studio_widgets import LedMeterWidget, platform_badge_icon, studio_icon
 from .gui import (
     AnyCamWindow, PreviewWidget, _register_freeze_dump, claim_gui_instance,
     serve_instance_requests,
@@ -56,18 +56,41 @@ from .model import Layer, Project, Scene, empty_project, new_id
 def _layout_pixmap(preset, width: int = 72, height: int = 42, *,
                    accent: str | None = None, bg: str = "#0b0d12",
                    secondary: str = "#334155") -> QPixmap:
-    """Draw a tiny preview of a layout: the slot rectangles."""
+    """Draw a tiny preview of a layout: the slot rectangles (with a 9:16 frame for vertical)."""
     active_accent = accent or theme.current_personality().accent
     pixmap = QPixmap(width, height)
     pixmap.fill(QColor(bg))
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    for index, (x, y, w, h) in enumerate(preset.boxes):
-        painter.setBrush(QColor(active_accent) if index == 0 else QColor(secondary))
-        painter.drawRoundedRect(
-            QRectF(x * width + 2, y * height + 2,
-                   max(2.0, w * width - 4), max(2.0, h * height - 4)), 3, 3)
+    if getattr(preset, "is_vertical", False):
+        # Draw a crisp centered 9:16 vertical phone frame with subtle TikTok dual-tone edge.
+        fh = height - 4.0
+        fw = max(14.0, round(fh * 9.0 / 16.0))
+        fx = (width - fw) / 2.0
+        fy = 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#25F4EE"))
+        painter.drawRoundedRect(QRectF(fx - 1.2, fy - 0.6, fw, fh), 4, 4)
+        painter.setBrush(QColor("#FE2C55"))
+        painter.drawRoundedRect(QRectF(fx + 1.2, fy + 0.6, fw, fh), 4, 4)
+        painter.setBrush(QColor("#111318"))
+        painter.drawRoundedRect(QRectF(fx, fy, fw, fh), 4, 4)
+        pad = 2.0
+        inner_x, inner_y = fx + pad, fy + pad
+        inner_w, inner_h = fw - 2 * pad, fh - 2 * pad
+        for index, (x, y, w, h) in enumerate(preset.boxes):
+            painter.setBrush(QColor(active_accent) if index == 0 else QColor(secondary))
+            painter.drawRoundedRect(
+                QRectF(inner_x + x * inner_w, inner_y + y * inner_h,
+                       max(2.0, w * inner_w), max(2.0, h * inner_h - (1.0 if len(preset.boxes) > 1 else 0.0))),
+                2, 2)
+    else:
+        painter.setPen(Qt.PenStyle.NoPen)
+        for index, (x, y, w, h) in enumerate(preset.boxes):
+            painter.setBrush(QColor(active_accent) if index == 0 else QColor(secondary))
+            painter.drawRoundedRect(
+                QRectF(x * width + 2, y * height + 2,
+                       max(2.0, w * width - 4), max(2.0, h * height - 4)), 3, 3)
     painter.end()
     return pixmap
 
@@ -198,10 +221,12 @@ class ManyCamWindow(AnyCamWindow):
 
         self._syncing_format = False
         self._format_sizes = [(1280, 720), (1920, 1080),
-                              (2560, 1440), (3840, 2160)]
+                              (2560, 1440), (3840, 2160),
+                              (1080, 1920), (720, 1280)]
         self.resolution_combo = QComboBox()
         for index, (width, height) in enumerate(self._format_sizes):
-            self.resolution_combo.addItem(f"{width}×{height}", index)
+            tag = " (9:16)" if height > width else ""
+            self.resolution_combo.addItem(f"{width}×{height}{tag}", index)
         self.fps_combo = QComboBox()
         for rate in (30, 60):
             self.fps_combo.addItem(f"{rate} fps", rate)
@@ -267,6 +292,7 @@ class ManyCamWindow(AnyCamWindow):
             ("effects", "Effects"),
             ("stage", "Stage backgrounds"),
             ("scenes", "Scenes & transitions"),
+            ("broadcast", "Stream platforms (YouTube, Twitch, TikTok, Kick…)"),
         )):
             btn = QPushButton()
             btn.setObjectName("railBtn")
@@ -457,6 +483,7 @@ class ManyCamWindow(AnyCamWindow):
 
         self.draw_bar = self._build_draw_bar()
         preview_layout.addWidget(self.draw_bar)
+        preview_layout.addWidget(self._build_stream_platform_bar())
         center_col.addWidget(preview_panel, 1)
 
         # ---- Bottom Compact Dock: SCENES (left) + AUDIO MIXER (right) ------
@@ -528,6 +555,7 @@ class ManyCamWindow(AnyCamWindow):
         side.addTab(self._effects_tab(), "Effects")
         side.addTab(self._backdrop_tab(), "Stage")
         side.addTab(self._scene_tab(), "Scenes")
+        self._stream_inspector_index = side.addTab(self._stream_inspector_tab(), "Stream")
         side.tabBar().setExpanding(True)
         side.tabBar().setDrawBase(False)
         self.side_tabs = side
@@ -562,8 +590,64 @@ class ManyCamWindow(AnyCamWindow):
         self._pending_log_lines: list[str] = []
         self._settings = self._build_settings()
         self._sync_dock_audio_controls()
+        self._sync_all_platform_widgets()
         self._refresh_studio_chrome(active_theme)
         self._refresh_stage_slots()
+
+    def _build_stream_platform_bar(self) -> QFrame:
+        """Compact always-visible studio bar with brand badges & toggles for every platform."""
+        self._ensure_platform_registry()
+        bar = QFrame()
+        bar.setObjectName("streamPlatformBar")
+        bar.setFixedHeight(36)
+        outer = QHBoxLayout(bar)
+        outer.setContentsMargins(8, 3, 6, 3)
+        outer.setSpacing(6)
+
+        eyebrow = QLabel("PLATFORMS")
+        eyebrow.setObjectName("sectionEyebrow")
+        outer.addWidget(eyebrow)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setFixedHeight(28)
+        strip_widget = QWidget()
+        strip_widget.setStyleSheet("background: transparent;")
+        strip = QHBoxLayout(strip_widget)
+        strip.setContentsMargins(0, 0, 0, 0)
+        strip.setSpacing(5)
+
+        for pid in streaming.PLATFORM_ORDER:
+            spec = streaming.PLATFORMS[pid]
+            pill = QPushButton(spec.label)
+            pill.setObjectName("platformPill")
+            pill.setProperty("armed", "false")
+            pill.setProperty("liveState", "off")
+            pill.setFixedHeight(24)
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.setIcon(platform_badge_icon(pid, 16, active=False))
+            pill.setIconSize(QSize(16, 16))
+            pill.setAccessibleName(f"{spec.label} stream destination")
+            pill.clicked.connect(lambda _c=False, p=pid: self._on_platform_pill_clicked(p))
+            self._platform_pills[pid] = pill
+            strip.addWidget(pill)
+
+        strip.addStretch(1)
+        scroll.setWidget(strip_widget)
+        outer.addWidget(scroll, 1)
+        self.stream_platform_bar = bar
+        return bar
+
+    def _on_platform_pill_clicked(self, platform_id: str) -> None:
+        target = self.project.output.target_for(platform_id)
+        url = target.publish_url()
+        if url and not streaming.validate_stream_url(url):
+            self._on_platform_toggled(platform_id, not target.enabled)
+        else:
+            self.focus_stream_platform(platform_id)
 
     # ------------------------------------------------------ studio chrome
     def _register_studio_icon(self, button: QPushButton, name: str, size: int, role: str) -> None:
@@ -646,6 +730,10 @@ class ManyCamWindow(AnyCamWindow):
         super()._tick()
         self._polish_button_state(getattr(self, "vcam_button", None), bool(self.vcam_on))
         self._polish_button_state(getattr(self, "record_button", None), bool(self.recording))
+        if hasattr(self, "_poll_vcam_on_demand"):
+            self._poll_vcam_on_demand()
+        if hasattr(self, "_update_tray_status"):
+            self._update_tray_status()
         if hasattr(self, "rail_draw_btn") and hasattr(self, "draw_button"):
             checked = self.draw_button.isChecked()
             if self.rail_draw_btn.isChecked() != checked:

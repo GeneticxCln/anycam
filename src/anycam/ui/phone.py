@@ -30,6 +30,7 @@ class PhoneMixin:
             on_event=self._phone_events.event.emit)
         service.control_handler = self._phone_control_call
         service.control_enabled = bool(self.project.output.phone_control)
+        service.watch_enabled = bool(getattr(self.project.output, "lan_watch_enabled", False))
         try:
             service.start()
         except Exception as exc:  # noqa: BLE001 - shown to the user
@@ -94,6 +95,37 @@ class PhoneMixin:
                 self._status(f"Phone remote: open {service.page_url()}remote on a paired phone")
         else:
             self._status("Phone remote control is off")
+
+    def set_lan_watch_enabled(self, enabled: bool) -> None:
+        self.project.output.lan_watch_enabled = bool(enabled)
+        self._mark_dirty()
+        if enabled:
+            service = self._phone_link(quiet=True)
+            if service is not None:
+                service.watch_enabled = True
+                self._status(f"LAN viewer active: {service.watch_url()}")
+        else:
+            if self._phone_service is not None:
+                self._phone_service.watch_enabled = False
+                with self._phone_service._watch_cond:
+                    self._phone_service._watch_cond.notify_all()
+            self._status("LAN viewer is off")
+        self._update_lan_watch_note()
+
+    def _update_lan_watch_note(self) -> None:
+        note = getattr(self, "lan_watch_note", None)
+        if note is None:
+            return
+        if not bool(getattr(self.project.output, "lan_watch_enabled", False)):
+            note.setText("Off. Turn on to view AnyCam in a LAN browser or VLC/OBS without a driver.")
+            return
+        service = self._phone_service
+        if service is not None and service.running and service.watch_enabled:
+            note.setText(
+                f"Browser: {service.watch_url()}\n"
+                f"MJPEG (VLC/OBS): {service.watch_mjpeg_url()}")
+        else:
+            note.setText("Will publish on your LAN address when enabled.")
 
     def _stop_phone_link(self) -> None:
         service, self._phone_service = self._phone_service, None

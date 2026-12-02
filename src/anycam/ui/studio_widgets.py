@@ -4,8 +4,8 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QCheckBox, QWidget
 
 
 def studio_icon(name: str, color: str = "#cbd5e1", size: int = 20) -> QIcon:
@@ -197,9 +197,232 @@ def studio_icon(name: str, color: str = "#cbd5e1", size: int = 20) -> QIcon:
         p.drawPath(tri)
     elif name == "stop":
         p.drawRoundedRect(rect(6, 6, 12, 12), 2 * u, 2 * u)
+    elif name == "broadcast":
+        # Center broadcast dot + concentric radio waves
+        p.setBrush(QColor(color))
+        p.drawEllipse(rect(10.2, 10.2, 3.6, 3.6))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for rad in (5.2, 8.6):
+            box = rect(12 - rad, 12 - rad, rad * 2, rad * 2)
+            left = QPainterPath()
+            left.arcMoveTo(box, 135)
+            left.arcTo(box, 135, 90)
+            p.drawPath(left)
+            right = QPainterPath()
+            right.arcMoveTo(box, 45)
+            right.arcTo(box, 45, -90)
+            p.drawPath(right)
 
     p.end()
     return QIcon(pixmap)
+
+
+_PLATFORM_BADGE_BG: dict[str, str] = {
+    "youtube": "#FF0000",
+    "twitch": "#9146FF",
+    "tiktok": "#111318",
+    "kick": "#0B0E0F",
+    "facebook": "#1877F2",
+    "instagram": "#E1306C",
+    "x": "#0F1419",
+    "rumble": "#85C742",
+    "custom": "#475569",
+}
+
+_STATUS_DOT_COLORS: dict[str, str] = {
+    "live": "#22c55e",
+    "connecting": "#f59e0b",
+    "waiting": "#f59e0b",
+    "failed": "#f43f5e",
+}
+
+
+def platform_badge_icon(
+    platform_id: str,
+    size: int = 18,
+    *,
+    active: bool = True,
+    status: str = "",
+) -> QIcon:
+    """Render a crisp 2x HiDPI rounded brand badge icon for any streaming platform."""
+    pid = (platform_id or "custom").strip().lower()
+    dpr = 2
+    s = max(14, int(size))
+    pixmap = QPixmap(s * dpr, s * dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(dpr)
+
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    u = s / 24.0
+    bg_hex = _PLATFORM_BADGE_BG.get(pid, _PLATFORM_BADGE_BG["custom"])
+    bg = QColor(bg_hex)
+    if not active:
+        bg.setAlpha(155)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(bg)
+    p.drawRoundedRect(QRectF(1 * u, 1 * u, 22 * u, 22 * u), 5.5 * u, 5.5 * u)
+
+    def pt(x: float, y: float) -> QPointF:
+        return QPointF(x * u, y * u)
+
+    def r(x: float, y: float, w: float, h: float) -> QRectF:
+        return QRectF(x * u, y * u, w * u, h * u)
+
+    if pid == "youtube":
+        # Crisp white play triangle
+        tri = QPainterPath()
+        tri.moveTo(pt(9.5, 7.6))
+        tri.lineTo(pt(16.8, 12.0))
+        tri.lineTo(pt(9.5, 16.4))
+        tri.closeSubpath()
+        p.setBrush(QColor("#ffffff"))
+        p.drawPath(tri)
+    elif pid == "twitch":
+        # Classic speech-bubble outline + two eyes
+        p.setBrush(QColor("#ffffff"))
+        bubble = QPainterPath()
+        bubble.moveTo(pt(6.2, 5.4))
+        bubble.lineTo(pt(18.5, 5.4))
+        bubble.lineTo(pt(18.5, 14.2))
+        bubble.lineTo(pt(15.2, 17.5))
+        bubble.lineTo(pt(11.6, 17.5))
+        bubble.lineTo(pt(9.0, 19.6))
+        bubble.lineTo(pt(9.0, 17.5))
+        bubble.lineTo(pt(6.2, 17.5))
+        bubble.closeSubpath()
+        p.drawPath(bubble)
+        p.setBrush(QColor("#9146FF"))
+        p.drawRect(r(10.5, 8.6, 1.7, 4.2))
+        p.drawRect(r(14.2, 8.6, 1.7, 4.2))
+    elif pid == "tiktok":
+        # Dual-tone cyan/magenta + white musical note glyph
+        def _draw_note(dx: float, dy: float, col: str) -> None:
+            pen = QPen(QColor(col), 2.2 * u)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawLine(pt(13.2 + dx, 6.2 + dy), pt(13.2 + dx, 15.2 + dy))
+            hook = QPainterPath()
+            hook.moveTo(pt(13.2 + dx, 6.4 + dy))
+            hook.quadTo(pt(14.5 + dx, 9.8 + dy), pt(17.6 + dx, 9.8 + dy))
+            p.drawPath(hook)
+            loop = QPainterPath()
+            loop.arcMoveTo(r(7.2 + dx, 12.2 + dy, 6.0, 6.0), 40)
+            loop.arcTo(r(7.2 + dx, 12.2 + dy, 6.0, 6.0), 40, 290)
+            p.drawPath(loop)
+
+        _draw_note(-0.9, -0.7, "#25F4EE")
+        _draw_note(0.9, 0.7, "#FE2C55")
+        _draw_note(0.0, 0.0, "#FFFFFF")
+    elif pid == "kick":
+        # Bold neon-green K block
+        pen = QPen(QColor("#53FC18"), 2.7 * u)
+        pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        p.setPen(pen)
+        p.drawLine(pt(8.2, 6.4), pt(8.2, 17.6))
+        p.drawLine(pt(15.8, 6.8), pt(10.2, 12.0))
+        p.drawLine(pt(10.2, 12.0), pt(16.0, 17.4))
+    elif pid == "facebook":
+        font = QFont("Sans", max(7, int(round(s * 0.62))), QFont.Weight.Bold)
+        p.setFont(font)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(QRectF(0, 0.5 * u, s, s), Qt.AlignmentFlag.AlignCenter, "f")
+    elif pid == "instagram":
+        pen = QPen(QColor("#ffffff"), 1.75 * u)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r(5.8, 5.8, 12.4, 12.4), 3.4 * u, 3.4 * u)
+        p.drawEllipse(r(9.0, 9.0, 6.0, 6.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(r(15.2, 7.6, 1.8, 1.8))
+    elif pid == "x":
+        pen = QPen(QColor("#ffffff"), 2.1 * u)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(pt(7.2, 6.8), pt(16.8, 17.2))
+        p.drawLine(pt(16.8, 6.8), pt(7.2, 17.2))
+    elif pid == "rumble":
+        font = QFont("Sans", max(7, int(round(s * 0.56))), QFont.Weight.Black)
+        p.setFont(font)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(QRectF(0, 0.2 * u, s, s), Qt.AlignmentFlag.AlignCenter, "R")
+    else:
+        # Custom RTMP/SRT broadcast icon
+        pen = QPen(QColor("#ffffff"), 1.7 * u)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(r(10.4, 10.4, 3.2, 3.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for rad in (4.8, 7.8):
+            box = r(12 - rad, 12 - rad, rad * 2, rad * 2)
+            p1 = QPainterPath()
+            p1.arcMoveTo(box, 135)
+            p1.arcTo(box, 135, 90)
+            p.drawPath(p1)
+            p2 = QPainterPath()
+            p2.arcMoveTo(box, 45)
+            p2.arcTo(box, 45, -90)
+            p.drawPath(p2)
+
+    # Optional live-broadcast status dot overlay
+    dot_hex = _STATUS_DOT_COLORS.get(status, "")
+    if dot_hex:
+        p.setPen(Qt.PenStyle.NoPen)
+        dot = r(15.5, 15.5, 7.2, 7.2)
+        p.setBrush(QColor("#0b0d12"))
+        p.drawEllipse(dot.adjusted(-1.0 * u, -1.0 * u, 1.0 * u, 1.0 * u))
+        p.setBrush(QColor(dot_hex))
+        p.drawEllipse(dot)
+
+    p.end()
+    return QIcon(pixmap)
+
+
+class ToggleSwitch(QCheckBox):
+    """Compact studio pill toggle switch (QCheckBox subclass for native API & a11y)."""
+
+    def __init__(self, parent: QWidget | None = None, *, accent: str = "#38bdf8") -> None:
+        super().__init__(parent)
+        self._accent = QColor(accent)
+        self._off_bg = QColor("#334155")
+        self._knob = QColor("#ffffff")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(36, 20)
+
+    def set_colors(self, accent: str, off_bg: str = "#334155") -> None:
+        self._accent = QColor(accent)
+        self._off_bg = QColor(off_bg)
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(36, 20)
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        track = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
+        rad = track.height() / 2.0
+        p.setPen(Qt.PenStyle.NoPen)
+        bg = QColor(self._accent if self.isChecked() else self._off_bg)
+        if not self.isEnabled():
+            bg.setAlpha(110)
+        p.setBrush(bg)
+        p.drawRoundedRect(track, rad, rad)
+        knob_d = track.height() - 4.0
+        kx = (track.right() - knob_d - 2.0) if self.isChecked() else (track.left() + 2.0)
+        ky = track.top() + 2.0
+        p.setBrush(self._knob)
+        p.drawEllipse(QRectF(kx, ky, knob_d, knob_d))
+        p.end()
 
 
 class LedMeterWidget(QWidget):
