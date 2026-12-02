@@ -543,11 +543,12 @@ class VcamOutput:
             pipewire = _make("pipewiresink", "vcam_pipewire_sink", sync=False)
             # provide: AnyCam is the producer and consumers connect to it.
             pipewire.set_property("mode", 2)
-            # Disable GStreamer's PipeWire bufferpool and async preroll: with
-            # use-bufferpool=true, CPU videoconvert deadlocks waiting on
-            # pipewirepool while 0 consumers are connected (PW_STREAM_STATE_PAUSED)
-            # and libwebrtc consumers can hit SPA_PARAM_BUFFERS size=0 races.
-            pipewire.set_property("use-bufferpool", False)
+            # Disable GStreamer's PipeWire bufferpool (added in PipeWire 1.2+)
+            # and async preroll: with use-bufferpool=true, CPU videoconvert
+            # deadlocks waiting on pipewirepool while 0 consumers are connected
+            # (PW_STREAM_STATE_PAUSED) and libwebrtc can hit SPA_PARAM_BUFFERS races.
+            if pipewire.find_property("use-bufferpool") is not None:
+                pipewire.set_property("use-bufferpool", False)
             pipewire.set_property("async", False)
             pipewire.set_property("client-name", description)
             pipewire.set_property(

@@ -61,7 +61,8 @@ def test_each_backend_builds_its_sinks(backend, factories):
     if "pipewiresink" in factories:
         sink = output._pipewire_sink
         assert sink.get_property("mode") == 2  # provide: AnyCam produces
-        assert sink.get_property("use-bufferpool") is False
+        if sink.find_property("use-bufferpool") is not None:
+            assert sink.get_property("use-bufferpool") is False
         assert sink.get_property("async") is False
         assert sink.get_property("stream-properties").get_value("media.role") == "Camera"
         assert sink.get_property("stream-properties").get_value("node.nick") == vcam.PIPEWIRE_DESCRIPTION
@@ -327,7 +328,8 @@ def test_pipewire_camera_starts_cleanly_on_cpu_conversion(hardware_free_environm
     try:
         assert output.conversion == "cpu"
         assert "pixel-aspect-ratio=1/1" in output.sink_caps
-        assert output._pipewire_sink.get_property("use-bufferpool") is False
+        if output._pipewire_sink.find_property("use-bufferpool") is not None:
+            assert output._pipewire_sink.get_property("use-bufferpool") is False
         assert output._pipewire_sink.get_property("async") is False
 
         # Connect a real PipeWire consumer and assert >= 15 frames flow within 5 s.
