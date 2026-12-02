@@ -61,7 +61,10 @@ def test_each_backend_builds_its_sinks(backend, factories):
     if "pipewiresink" in factories:
         sink = output._pipewire_sink
         assert sink.get_property("mode") == 2  # provide: AnyCam produces
+        assert sink.get_property("use-bufferpool") is False
+        assert sink.get_property("async") is False
         assert sink.get_property("stream-properties").get_value("media.role") == "Camera"
+        assert sink.get_property("stream-properties").get_value("node.nick") == vcam.PIPEWIRE_DESCRIPTION
     # The first-frame probe watches the loopback when there is one.
     assert output._sink_for_probe.get_factory().get_name() == factories[0]
 
@@ -304,3 +307,63 @@ def test_choosing_a_backend_republishes_a_held_camera(app, monkeypatch, tmp_path
     finally:
         window._vcam_output = None
         window.close()
+
+
+@needs_pipewiresink
+def test_pipewire_camera_starts_cleanly_on_cpu_conversion(hardware_free_environment, monkeypatch):
+    """Timeout-based deadlock regression test: CPU PipeWire must start with 0 consumers
+    and deliver >= 15 live frames to a PipeWire consumer within 5 seconds."""
+    if hardware_free_environment:
+        pytest.skip("hardware-free run: no PipeWire session")
+    output = VcamOutput()
+    monkeypatch.setattr(output, "_gl_available", lambda: False)
+    node_name = "anycam_cpu_deadlock_guard"
+    t_start = time.monotonic()
+    if not output.start("", 640, 360, 30, backend="pipewire",
+                        node_name=node_name, description="AnyCam CPU Deadlock Guard"):
+        pytest.skip(f"no PipeWire session: {output.error}")
+    assert time.monotonic() - t_start < 5.0, "CPU pipewiresink startup stalled"
+    consumer = None
+    try:
+        assert output.conversion == "cpu"
+        assert "pixel-aspect-ratio=1/1" in output.sink_caps
+        assert output._pipewire_sink.get_property("use-bufferpool") is False
+        assert output._pipewire_sink.get_property("async") is False
+
+        # Connect a real PipeWire consumer and assert >= 15 frames flow within 5 s.
+        received = [0]
+        consumer = Gst.parse_launch(
+            f"pipewiresrc target-object={node_name} ! video/x-raw ! "
+            "fakesink name=sink sync=false"
+        )
+        sink = consumer.get_by_name("sink")
+        assert sink is not None
+        sink_pad = sink.get_static_pad("sink")
+        assert sink_pad is not None
+        sink_pad.add_probe(
+            Gst.PadProbeType.BUFFER,
+            lambda _pad, _info: (received.__setitem__(0, received[0] + 1), Gst.PadProbeReturn.OK)[1],
+        )
+        assert consumer.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE
+
+        # Push frames at 30 fps so both idle-card and live push paths are exercised.
+        raw = bytes(640 * 360 * 4)
+        caps = Gst.Caps.from_string("video/x-raw,format=RGBA,width=640,height=360,framerate=30/1")
+        output.set_canvas_attached(True)
+        deadline = time.monotonic() + 5.0
+        seq = 0
+        while time.monotonic() < deadline and received[0] < 15:
+            seq += 1
+            buf = Gst.Buffer.new_wrapped(raw)
+            buf.pts = seq * int(Gst.SECOND / 30)
+            buf.duration = int(Gst.SECOND / 30)
+            output.push_sample(Gst.Sample.new(buf, caps, None, None))
+            time.sleep(0.03)
+        assert received[0] >= 15, (
+            f"CPU pipewiresink delivered only {received[0]} frames in 5.0 s "
+            "(possible pipewirepool0 deadlock regression)"
+        )
+    finally:
+        if consumer is not None:
+            consumer.set_state(Gst.State.NULL)
+        output.stop()

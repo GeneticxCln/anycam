@@ -68,7 +68,16 @@ sudo pacman -S --needed python pyside6 python-gobject gst-plugins-{base,good,bad
 
 On first launch AnyCam offers a one-time setup (one password prompt) that writes `/etc/modprobe.d/anycam.conf` (`video_nr=10 card_label=AnyCam exclusive_caps=1`), `/etc/modules-load.d/anycam.conf`, and `/etc/udev/rules.d/70-anycam-vcam.rules`, then reloads the driver. `exclusive_caps=1` is required for Discord, Vesktop, and Chrome to list the camera; the udev rule lets AnyCam re-announce the device without root. Remove the three files (or run `scripts/disable-v4l2loopback.sh --clean-config`) to undo.
 
-**PipeWire camera (optional).** **Settings → Output → Publish as** can publish a PipeWire camera node ("AnyCam") alongside or instead of `v4l2loopback` — no driver, no root, no setup. Browsers currently require their PipeWire camera flag: Firefox `media.webrtc.camera.allow-pipewire` in `about:config`; Chromium/Vesktop `--enable-features=WebRtcPipeWireCamera`.
+**PipeWire camera & `Both` mode (optional).** **Settings → Output → Publish as** can publish a PipeWire camera node ("AnyCam") alongside (**Both**) or instead of `v4l2loopback` — no driver, no root, no setup. Choosing **Both** publishes `/dev/video10` and the PipeWire camera node from a single colour conversion with no duplicate camera entries in Chrome or Firefox:
+
+- **Wayland vs X11:** On Wayland, PipeWire (`org.freedesktop.portal.Camera`) is the natural camera path for portal-aware apps, while native X11 sessions and legacy apps typically read `/dev/video*` V4L2 directly. All live Chrome 158 / Firefox 161 browser checks in [docs/EVIDENCE.md](docs/EVIDENCE.md) ran under **KDE/Wayland** (`XDG_SESSION_TYPE=wayland`); X11 sessions are **(not run)**.
+- **Browser flags:** Native Firefox uses V4L2 by default unless `media.webrtc.camera.allow-pipewire` is `true` in `about:config` (enabled by default in Fedora and Flatpak Firefox builds); Chromium/Chrome use V4L2 unless launched with `--enable-features=WebRtcPipeWireCamera`.
+- **Flatpak / Snap browsers:** Sandboxed browsers access cameras through `xdg-desktop-portal` rather than direct `/dev/video*` device nodes (for Flatpak, verify camera access with `flatpak permissions devices camera`; for Snap, ensure the `camera` interface is connected). Using **Publish as: Both** (or **PipeWire**) exposes AnyCam through the PipeWire camera portal (`media.class=Video/Source`, `media.role=Camera`). Sandboxed Flatpak/Snap browser runs are **(not run)** on the reference machine.
+- **Vesktop / Electron crash workaround:** If Vesktop (or another Electron/libwebrtc client) crashes or receives zero frames when opening a PipeWire camera node, keep **Publish as** on **Loopback device** or **Both** (with `exclusive_caps=1`) and launch Vesktop with:
+  ```bash
+  vesktop --disable-features=WebRtcPipeWireCamera
+  ```
+  This forces Electron onto the standard `/dev/video10` V4L2 capture path (or add `--disable-features=WebRtcPipeWireCamera` to `~/.config/vesktop/vesktop-flags.conf`).
 
 ## Recording and streaming
 

@@ -68,6 +68,7 @@ def pipewire_stream_properties(description: str = PIPEWIRE_DESCRIPTION,
     for key, value in (("media.class", "Video/Source"),
                        ("media.role", "Camera"),
                        ("node.name", node_name or PIPEWIRE_NODE_NAME),
+                       ("node.nick", description or PIPEWIRE_DESCRIPTION),
                        ("node.description", description or PIPEWIRE_DESCRIPTION)):
         props.set_value(key, value)
     return props
@@ -413,7 +414,8 @@ class VcamOutput:
         # what the driver asks for.
         sink_caps = (f"video/x-raw,format={self.pixel_format},"
                      f"width={self.width},height={self.height},"
-                     f"framerate={self.fps}/1,colorimetry=2:4:7:1")
+                     f"framerate={self.fps}/1,pixel-aspect-ratio=1/1,"
+                     "colorimetry=2:4:7:1")
         self.sink_caps = sink_caps
         try:
             self._idle_bytes = idle_frame(self.width, self.height)
@@ -541,6 +543,12 @@ class VcamOutput:
             pipewire = _make("pipewiresink", "vcam_pipewire_sink", sync=False)
             # provide: AnyCam is the producer and consumers connect to it.
             pipewire.set_property("mode", 2)
+            # Disable GStreamer's PipeWire bufferpool and async preroll: with
+            # use-bufferpool=true, CPU videoconvert deadlocks waiting on
+            # pipewirepool while 0 consumers are connected (PW_STREAM_STATE_PAUSED)
+            # and libwebrtc consumers can hit SPA_PARAM_BUFFERS size=0 races.
+            pipewire.set_property("use-bufferpool", False)
+            pipewire.set_property("async", False)
             pipewire.set_property("client-name", description)
             pipewire.set_property(
                 "stream-properties",

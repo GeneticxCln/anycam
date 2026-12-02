@@ -93,13 +93,32 @@ def run_latency_bench(
     gi.require_version("Gst", "1.0")
     from gi.repository import Gst  # noqa: E402
 
-    from .demo import build_demo_project
+    from .model import Effects, Layer, Project, Scene
     from .pipeline import AnyCamEngine
 
     Gst.init(None)
-    project = build_demo_project("testsrc", width, height, fps)
-    if filter_name and project.scene.layers:
-        project.scene.layers[0].effects.filter = filter_name
+    effects = Effects(filter=filter_name) if filter_name and filter_name != "none" else Effects()
+    scene = Scene("bench", "Bench")
+    # Use a full-frame procedural widget layer so each RGBA frame is stamped
+    # right before appsrc pushes it — measuring full pre-effects -> compositor
+    # -> preview/vcam latency without depending on PadProbeInfo.set_buffer.
+    scene.add_layer(
+        Layer(
+            id="bench_src",
+            kind="social",
+            name="Bench Source",
+            source="",
+            box=(0.0, 0.0, 1.0, 1.0),
+            z=1,
+            effects=effects,
+        )
+    )
+    project = Project(name="bench", scenes=[scene], active_scene="bench")
+    project.output.canvas_w = width
+    project.output.canvas_h = height
+    project.output.fps = fps
+    if vcam_device:
+        project.output.vcam_device = vcam_device
 
     stamps: dict[int, float] = {}
     lock = threading.Lock()
@@ -146,68 +165,25 @@ def run_latency_bench(
         on_frame=on_preview_frame,
     ).build()
 
-    # Attach buffer probe right after the source's RGBA capsfilter (pre-effects) so
-    # the measured latency covers effects + compositing + preview/vcam output.
-    def stamp_probe(_pad, probe_info):
-        buf = probe_info.get_buffer()
-        if buf is None:
-            return Gst.PadProbeReturn.OK
-        caps = _pad.get_current_caps()
-        if caps is None or caps.get_size() == 0:
-            return Gst.PadProbeReturn.OK
-        st = caps.get_structure(0)
-        fw = int(st.get_value("width"))
-        fh = int(st.get_value("height"))
-        fmt = str(st.get_string("format") or "RGBA")
-        channels = 3 if fmt in ("RGB", "BGR") else 4
-        ok, map_info = buf.map(Gst.MapFlags.READ)
-        if not ok:
-            return Gst.PadProbeReturn.OK
-        try:
-            raw = np.frombuffer(map_info.data, dtype=np.uint8)
-            expected = fw * fh * channels
-            if raw.size < expected:
-                return Gst.PadProbeReturn.OK
-            frame = raw[:expected].reshape((fh, fw, channels)).copy()
-        finally:
-            buf.unmap(map_info)
+    base_frame = np.full((height, width, 4), 104, dtype=np.uint8)
+    base_frame[:, :, 3] = 255
+
+    def stamped_frame(_t: float) -> np.ndarray:
+        frame = base_frame.copy()
         with lock:
             seq_counter[0] += 1
             seq = seq_counter[0]
             stamps[seq] = time.monotonic()
             if len(stamps) > 600:
-                oldest = seq - 600
-                stamps.pop(oldest, None)
+                stamps.pop(seq - 600, None)
         stamp_frame(frame, seq)
-        payload = frame.tobytes()
-        if buf.mini_object.is_writable() and buf.is_all_memory_writable():
-            buf.fill(0, payload)
-        else:
-            setter = getattr(probe_info, "set_buffer", None)
-            if setter is not None:
-                out = buf.copy_deep()
-                out.fill(0, payload)
-                setter(out)
-        return Gst.PadProbeReturn.OK
+        return frame
 
-    # Stamp pre-effects on the first layer chain's RGBA capsfilter (elements[2] in test_chain),
-    # falling back to chain tail or compositor sink pad.
-    stamped_pad = None
     for chain in getattr(engine, "_layer_chains", {}).values():
-        elems = list(getattr(chain, "elements", ()))
-        target = elems[2] if len(elems) >= 3 else getattr(chain, "tail", None)
-        if target is not None:
-            pad = target.get_static_pad("src")
-            if pad is not None:
-                pad.add_probe(Gst.PadProbeType.BUFFER, stamp_probe)
-                stamped_pad = pad
-                break
-    if stamped_pad is None and engine.compositor is not None:
-        for pad in engine.compositor.sinkpads:
-            if pad.get_name() != "sink_0":
-                pad.add_probe(Gst.PadProbeType.BUFFER, stamp_probe)
-                stamped_pad = pad
-                break
+        control = getattr(chain, "control", None)
+        if control is not None and hasattr(control, "frame"):
+            control.frame = stamped_frame
+            break
 
     consumer_pipe = None
     if use_vcam:

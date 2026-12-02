@@ -588,3 +588,46 @@ All measurements above are reproducible from these commands; the JSON reports
 contain the raw per-second samples. Recorded-frame drops are computed from
 ffprobe (`frames / duration` versus the requested rate), so a fast preview
 callback cannot hide dropped output frames.
+
+## 9. libwebrtc Virtual Camera Matrix & `use-bufferpool` Benchmark (2026-12-02)
+
+Measured on CachyOS, **KDE/Wayland** (`XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=KDE`),
+NVIDIA RTX 4060 Ti, PipeWire `1.6.12`, GStreamer `1.28.9`, `v4l2loopback` (`/dev/video10`,
+`exclusive_caps=1`), native **Google Chrome 158.0.8127.107**, and native **Mozilla Firefox 161.0.1**.
+X11 sessions and sandboxed Flatpak/Snap browsers are **(not run)** on this machine.
+
+### Browser capture matrix (`1920×1080@60` GPU canvas, `backend="both"`, SMPTE source)
+
+Tested both with `vcam-check.html` default constraints (`1280×720@30`) and explicit full-resolution
+libwebrtc constraints (`{width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 60}}`):
+
+| Browser & mode | Session / package | Backend path used | Default (`720p30`) | Explicit `1080p60` constraint |
+|---|---|---|---|---|
+| Chrome 158 (default) | Wayland / native | V4L2 (`/dev/video10`) | **ok** `1280×720 @30` (mean 131.1, std 73.7) | **ok** `1920×1080 @60` (mean 131.2, std 75.1) |
+| Chrome 158 (`--enable-features=WebRtcPipeWireCamera`) | Wayland / native | PipeWire (`pipewiresink`) | **ok** `1280×720 @30` (mean 131.1, std 73.7) | **ok** `1920×1080 @60` (mean 131.1, std 75.1) |
+| Firefox 161 (`allow-pipewire=true`) | Wayland / native | PipeWire (`pipewiresink`) | **ok** `1280×720 @30` (mean 131.2, std 73.6) | **ok** `1920×1080 @60` (mean 131.2, std 75.1) |
+| Firefox 161 (`allow-pipewire=false`, default) | Wayland / native | V4L2 (`/dev/video10`) | **ok** `1280×720 @30` (mean 131.2, std 73.6) | **ok** `1920×1080 @30` (mean 131.1, std 75.1; V4L2 reports 30 fps) |
+| Firefox 161 / Chrome 158 (Flatpak / Snap) | Wayland / sandbox | PipeWire portal (`org.freedesktop.portal.Camera`) | **(not run)** | **(not run)** — requires `backend="both"` or `"pipewire"` |
+| X11 session | X11 | V4L2 (`/dev/video10`) preferred | **(not run)** | **(not run)** |
+
+In `backend="both"`, neither Chrome nor Firefox enumerated duplicate `AnyCam` entries. In
+`backend="v4l2"` alone, Firefox with `allow-pipewire=true` could not enumerate AnyCam; in
+`backend="pipewire"` alone, default V4L2 Chrome and Firefox could not enumerate AnyCam.
+
+### `pipewiresink` `use-bufferpool=True` vs `use-bufferpool=False` at `1920×1080@60`
+
+180 visual-barcode-stamped `1920×1080@60` RGBA frames pushed through `VcamOutput(backend="pipewire")`
+into a live `pipewiresrc ! videoconvert ! appsink` consumer (3.0 s window; process CPU% covers both
+producer frame stamping/conversion and the in-process verification consumer):
+
+| `use-bufferpool` | Conversion | Startup | Frames delivered | Process CPU | Latency p50 | Latency mean | Latency p95 |
+|---|---|---|---|---|---|---|---|
+| `True` (before) | GPU (`glcolorconvert`) | OK | 180 / 180 | 63.3% | 5.90 ms | 6.17 ms | 8.03 ms |
+| `False` (after) | GPU (`glcolorconvert`) | OK | 180 / 180 | 62.3% | 5.92 ms | 6.08 ms | 7.44 ms |
+| `True` (before) | CPU (`videoconvert`) | **DEADLOCK** (`PipeWire camera failed to start`) | 0 | — | — | — | — |
+| `False` (after) | CPU (`videoconvert`) | **OK** | 180 / 180 | 76.7% | 8.41 ms | 8.57 ms | 10.46 ms |
+
+Disabling `use-bufferpool` (along with `async=False`) introduces **zero measurable CPU or latency
+overhead** on GPU conversion (−1.0 pp CPU, +0.02 ms p50, −0.59 ms p95; PipeWire still transfers
+frames via `SPA_DATA_MemFd`) while completely eliminating the CPU `pipewirepool0` startup deadlock
+and `SPA_PARAM_BUFFERS` size-0 negotiation races.

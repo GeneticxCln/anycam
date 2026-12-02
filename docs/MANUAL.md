@@ -18,10 +18,27 @@ half-second. If the notice says the recording was not closed cleanly, it is that
 ## Use AnyCam as a camera in a browser or Discord
 
 1. Turn on the virtual camera (`Ctrl+Shift+V`). The first time, AnyCam offers a one-time setup
-   (one password prompt) that installs the v4l2loopback driver settings.
+   (one password prompt) that installs the `v4l2loopback` driver settings (`exclusive_caps=1`).
 2. In the other app, choose the camera called **AnyCam**. If the app was already open, reopen its camera list.
-3. Browsers that cannot see `/dev/video*` cameras can use the PipeWire camera instead:
-   **Settings → Output → Publish as**.
+3. For browsers or sandboxed apps that use the PipeWire camera portal instead of `/dev/video*`, set
+   **Settings → Output → Publish as** to **Both** (recommended: publishes both `/dev/video10` and the PipeWire
+   camera node from one conversion without duplicating entries in Chrome or Firefox) or **PipeWire camera**.
+
+- **Wayland vs X11:** On Wayland, portal-aware apps (including Firefox with `media.webrtc.camera.allow-pipewire=true`
+  and Chrome with `--enable-features=WebRtcPipeWireCamera`) read the PipeWire camera node directly. On X11
+  **(not run)**, most browsers and Electron apps default to `/dev/video*` V4L2.
+- **Flatpak / Snap browsers **(not run)**:** Sandboxed browsers cannot open `/dev/video10` directly unless explicitly
+  granted device access and instead rely on PipeWire via `xdg-desktop-portal` (`org.freedesktop.portal.Camera`).
+  For Flatpak, check `flatpak permissions devices camera` (and note Flatpak Firefox defaults
+  `media.webrtc.camera.allow-pipewire` to `true`, so **Publish as: Both** or **PipeWire** is required). For Snap,
+  ensure the `camera` plug is connected (`snap connections <browser>`).
+- **Vesktop / Electron crash workaround:** If Vesktop crashes or shows a blank/0×0 preview when selecting a
+  PipeWire camera node, switch **Publish as** to **Loopback device** or **Both** and force V4L2 mode by launching
+  Vesktop with:
+  ```bash
+  vesktop --disable-features=WebRtcPipeWireCamera
+  ```
+  (You can persist this flag in `~/.config/vesktop/vesktop-flags.conf`.)
 
 If the camera does not show up, open **Settings → Diagnostics**.
 
