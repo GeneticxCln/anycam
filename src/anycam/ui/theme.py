@@ -548,7 +548,7 @@ QListWidget#effectGrid::item:selected {{ border: 2px solid {p.accent}; backgroun
 QListWidget#effectGrid::item:hover {{ background: {p.button_bg}; }}
 QTabWidget#inspectorTabs::pane {{ border: none; background: transparent; margin-top: 6px; }}
 QTabWidget#inspectorTabs > QTabBar {{ background: {p.input_bg}; border: 1px solid {p.border}; border-radius: {r_small + 1}px; padding: 3px; }}
-QTabWidget#inspectorTabs > QTabBar::tab {{ background: transparent; border: none; border-radius: {max(4, r_small - 1)}px; padding: 6px 12px; color: {p.muted}; font-weight: 600; margin: 1px; }}
+QTabWidget#inspectorTabs > QTabBar::tab {{ background: transparent; border: none; border-radius: {max(4, r_small - 1)}px; padding: 5px 6px; color: {p.muted}; font-size: 11px; font-weight: 600; margin: 1px; }}
 QTabWidget#inspectorTabs > QTabBar::tab:hover {{ color: {p.text}; }}
 QTabWidget#inspectorTabs > QTabBar::tab:selected {{ background: {p.selected_bg}; color: {p.accent}; }}
 QTabWidget#inspectorSubTabs::pane {{ border: none; background: transparent; margin-top: 4px; }}
@@ -595,6 +595,10 @@ QLabel#platformStatusChip[state="ready"] {{ background: {p.selected_bg}; border-
 QLabel#platformStatusChip[state="live"] {{ background: rgba(34, 197, 94, 0.16); border-color: #22c55e; color: #22c55e; }}
 QLabel#platformStatusChip[state="connecting"], QLabel#platformStatusChip[state="waiting"] {{ background: rgba(245, 158, 11, 0.16); border-color: #f59e0b; color: #f59e0b; }}
 QLabel#platformStatusChip[state="failed"] {{ background: {p.danger_bg}; border-color: #f43f5e; color: {record_active_text}; }}
+QPushButton#widgetGalleryCard {{ background: {p.input_bg}; border: 1px solid {p.border}; border-radius: {r_small + 2}px; padding: 7px 8px; text-align: left; color: {p.text}; font-weight: 600; }}
+QPushButton#widgetGalleryCard:hover {{ border-color: {p.accent}; background: {p.selected_bg}; }}
+QPushButton#widgetActionBtn {{ background: {p.button_bg}; border: 1px solid {p.button_border}; border-radius: {r_small}px; padding: 4px 8px; font-weight: 700; font-size: 11px; color: {p.text}; }}
+QPushButton#widgetActionBtn:hover {{ border-color: {p.accent}; color: {p.accent}; }}
 """
 
 

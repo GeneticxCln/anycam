@@ -100,6 +100,20 @@ class ProjectIOMixin:
         self.project.audio.media_file = self.media_edit.text().strip()
         self.project.editor.snap_enabled = self.preview.snap_enabled
         self.project.editor.snap_px = self.preview.snap_px
+        # Never persist blank Effects() while temporary tray "Bypass effects" is active.
+        if bool(getattr(self, "_effects_bypassed", False)):
+            saved = getattr(self, "_bypass_saved_effects", None) or {}
+            swapped: list[tuple[model.Layer, model.Effects]] = []
+            for scene in self.project.scenes:
+                for layer in scene.layers:
+                    if layer.id in saved:
+                        swapped.append((layer, layer.effects))
+                        layer.effects = model.Effects.from_dict(saved[layer.id])
+            try:
+                return self.project.save(self._project_target())
+            finally:
+                for layer, bypassed_fx in swapped:
+                    layer.effects = bypassed_fx
         return self.project.save(self._project_target())
 
     def save_project(self) -> None:

@@ -294,6 +294,15 @@ class Layer:
     pan: tuple[float, float] = (0.5, 0.5)
     # Optional CSS injected into ``web`` (browser) layers.
     custom_css: str = ""
+    # Rich text & broadcast widget styling (backward-compatible defaults).
+    font_family: str = ""
+    font_bold: bool = True
+    font_italic: bool = False
+    text_align: str = "center"
+    stroke_width: int = 0
+    stroke_color: str = "#000000"
+    shadow: bool = True
+    widget_data: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Layer":
@@ -312,7 +321,7 @@ class Layer:
         layer = cls(id=layer_id, kind=kind.strip(),
                     name=name if isinstance(name, str) and name else kind.strip())
         special = ("id", "kind", "name", "box", "crop", "effects", "playlist",
-                   "camera_controls", "pan")
+                   "camera_controls", "pan", "widget_data")
         for item in fields(cls):
             if item.name in special or item.name not in data:
                 continue
@@ -326,7 +335,15 @@ class Layer:
         layer.alpha = geometry.clamp(layer.alpha, 0.0, 1.0)
         layer.volume = geometry.clamp(layer.volume, 0.0, 4.0)
         layer.font_size = geometry.clamp(layer.font_size, 0.005, 1.0)
-        layer.style = layer.style if layer.style in ("badge", "plain") else "badge"
+        valid_styles = (
+            "badge", "plain", "clean", "glass", "neon", "gradient",
+            "ribbon", "outline", "caption",
+        )
+        layer.style = layer.style if layer.style in valid_styles else "badge"
+        layer.text_align = layer.text_align if layer.text_align in ("left", "center", "right") else "center"
+        layer.stroke_width = max(0, min(16, int(layer.stroke_width)))
+        raw_wd = data.get("widget_data")
+        layer.widget_data = dict(raw_wd) if isinstance(raw_wd, dict) else {}
         layer.camera_width = max(0, min(16384, int(layer.camera_width)))
         layer.camera_height = max(0, min(16384, int(layer.camera_height)))
         layer.camera_fps = max(0, min(MAX_FPS, int(layer.camera_fps)))

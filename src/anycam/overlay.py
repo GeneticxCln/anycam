@@ -117,12 +117,97 @@ _FONT_CANDIDATES = (
     "/usr/share/fonts/noto/NotoSans-Bold.ttf",
 )
 
+TEXT_STYLES: dict[str, str] = {
+    "badge": "Badge pill",
+    "clean": "Clean shadow",
+    "glass": "Frosted glass",
+    "neon": "Neon glow",
+    "gradient": "Broadcast gradient",
+    "ribbon": "Editorial ribbon",
+    "outline": "Bold outline",
+    "caption": "Subtitle bar",
+    "plain": "Plain (bare)",
+}
+
 
 def font_path() -> str:
     for path in _FONT_CANDIDATES:
         if Path(path).exists():
             return path
     return ""
+
+
+@functools.lru_cache(maxsize=1)
+def available_fonts() -> list[tuple[str, str]]:
+    """Return sorted ``(display_name, path)`` pairs of installed system fonts."""
+    found: dict[str, str] = {}
+    search_roots = (
+        Path("/usr/share/fonts"),
+        Path("/usr/local/share/fonts"),
+        Path.home() / ".local" / "share" / "fonts",
+    )
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        try:
+            for path in root.rglob("*"):
+                if path.suffix.lower() not in (".ttf", ".otf"):
+                    continue
+                stem = path.stem
+                # Skip icon/emoji/math-only font files that break regular prose.
+                low = stem.lower()
+                if any(bad in low for bad in ("emoji", "symbol", "math", "dingbat", "braille", "nerd")):
+                    continue
+                family = re.sub(r"[-_](Bold|Italic|Regular|Medium|SemiBold|Light|Black|Condensed|Oblique).*$", "", stem, flags=re.IGNORECASE)
+                family = re.sub(r"([a-z])([A-Z])", r"\1 \2", family).replace("_", " ").replace("-", " ").strip()
+                if not family:
+                    continue
+                # Prefer Bold or Regular as the base entry when multiple weights exist.
+                if family not in found or ("bold" in low and "italic" not in low):
+                    found[family] = str(path)
+                if len(found) >= 80:
+                    break
+        except OSError:
+            continue
+    return sorted(found.items(), key=lambda item: item[0].lower())
+
+
+def resolve_font_path(family: str = "", *, bold: bool = True, italic: bool = False) -> str:
+    """Find the closest installed font file for ``family``/``bold``/``italic``."""
+    fam = (family or "").strip()
+    if fam and Path(fam).is_file():
+        return fam
+    if fam:
+        target = fam.lower().replace(" ", "")
+        best = ""
+        best_score = -1
+        for name, path in available_fonts():
+            norm = name.lower().replace(" ", "")
+            if norm == target or target in norm:
+                p = Path(path)
+                # Look for sibling weight file matching bold/italic in the same directory.
+                parent = p.parent
+                stem_base = re.sub(r"[-_](Bold|Italic|Regular|Medium|SemiBold|Light|Black|Oblique).*$", "", p.stem, flags=re.IGNORECASE).lower()
+                candidates = [p]
+                try:
+                    candidates.extend(
+                        cand for cand in parent.iterdir()
+                        if cand.suffix.lower() in (".ttf", ".otf")
+                        and cand.stem.lower().startswith(stem_base)
+                    )
+                except OSError:
+                    pass
+                for cand in candidates:
+                    clow = cand.stem.lower()
+                    is_b = any(k in clow for k in ("bold", "black", "heavy", "semibold"))
+                    is_i = any(k in clow for k in ("italic", "oblique"))
+                    score = (4 if norm == target else 1) + (2 if is_b == bold else 0) + (2 if is_i == italic else 0)
+                    if score > best_score:
+                        best_score = score
+                        best = str(cand)
+        if best:
+            return best
+    return font_path()
 
 
 def parse_color(value: str, default: tuple[int, int, int, int] = (255, 255, 255, 255)) -> tuple[int, int, int, int]:
@@ -137,11 +222,35 @@ def parse_color(value: str, default: tuple[int, int, int, int] = (255, 255, 255,
     return default
 
 
-def _load_font(size: int) -> ImageFont.FreeTypeFont:
-    path = font_path()
+def _load_font(size: int, family: str = "", *, bold: bool = True, italic: bool = False) -> ImageFont.FreeTypeFont:
+    path = resolve_font_path(family, bold=bold, italic=italic)
     if path:
-        return ImageFont.truetype(path, max(8, int(size)))
+        try:
+            return ImageFont.truetype(path, max(8, int(size)))
+        except OSError:
+            pass
     return ImageFont.load_default()
+
+
+def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> list[str]:
+    """Word-wrap ``text`` (respecting explicit newlines) to fit ``max_width``."""
+    out: list[str] = []
+    for para in str(text or "").splitlines() or [""]:
+        words = para.split()
+        if not words:
+            out.append("")
+            continue
+        cur = words[0]
+        for word in words[1:]:
+            trial = f"{cur} {word}"
+            bbox = draw.textbbox((0, 0), trial, font=font)
+            if (bbox[2] - bbox[0]) <= max_width:
+                cur = trial
+            else:
+                out.append(cur)
+                cur = word
+        out.append(cur)
+    return out or [""]
 
 
 def _fit_font(draw: ImageDraw.ImageDraw, text: str, box: tuple[int, int], start: int) -> ImageFont.FreeTypeFont:
@@ -155,6 +264,32 @@ def _fit_font(draw: ImageDraw.ImageDraw, text: str, box: tuple[int, int], start:
     return _load_font(8)
 
 
+def _fit_multiline_font(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    box: tuple[int, int],
+    start: int,
+    *,
+    family: str = "",
+    bold: bool = True,
+    italic: bool = False,
+    stroke_width: int = 0,
+) -> tuple[ImageFont.FreeTypeFont, list[str]]:
+    size = max(8, int(start))
+    multiline = "\n" in str(text or "")
+    while size > 8:
+        font = _load_font(size, family, bold=bold, italic=italic)
+        lines = _wrap_lines(draw, text, font, box[0]) if (multiline or len(str(text)) > 24) else [str(text)]
+        joined = "\n".join(lines)
+        bbox = draw.multiline_textbbox((0, 0), joined, font=font, spacing=max(2, int(size * 0.22)),
+                                       stroke_width=stroke_width)
+        if bbox[2] - bbox[0] <= box[0] and bbox[3] - bbox[1] <= box[1]:
+            return font, lines
+        size = int(size * 0.9)
+    font = _load_font(8, family, bold=bold, italic=italic)
+    return font, _wrap_lines(draw, text, font, box[0])
+
+
 def render_text_image(
     text: str,
     width: int,
@@ -163,22 +298,110 @@ def render_text_image(
     color: str = "#ffffff",
     background: str = "#101418cc",
     style: str = "badge",
+    *,
+    font_family: str = "",
+    font_bold: bool = True,
+    font_italic: bool = False,
+    text_align: str = "center",
+    stroke_width: int = 0,
+    stroke_color: str = "#000000",
+    shadow: bool = True,
 ) -> Image.Image:
-    """Text on a badge (or bare) with a transparent surround, as an RGBA picture."""
+    """Rich multi-line text with 8 broadcast styles, outline, and drop shadow."""
+    from PIL import ImageFilter
+
     width, height = max(8, int(width)), max(8, int(height))
     image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    if style == "badge":
-        bg = parse_color(background, (16, 20, 24, 204))
-        radius = max(4, int(min(width, height) * 0.18))
+    st = (style or "badge").strip().lower()
+    bg = parse_color(background, (16, 20, 24, 204))
+    fg = parse_color(color, (255, 255, 255, 255))
+    stroke_rgba = parse_color(stroke_color, (0, 0, 0, 255))
+    radius = max(4, int(min(width, height) * 0.18))
+
+    if st == "badge":
         draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=bg)
-    padding_x = max(4, int(width * 0.045))
-    padding_y = max(2, int(height * 0.12))
-    font = _fit_font(draw, text, (width - 2 * padding_x, height - 2 * padding_y), font_size)
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tx = (width - (bbox[2] - bbox[0])) // 2 - bbox[0]
-    ty = (height - (bbox[3] - bbox[1])) // 2 - bbox[1]
-    draw.text((tx, ty), text, font=font, fill=parse_color(color))
+    elif st == "glass":
+        glass_bg = (bg[0], bg[1], bg[2], min(150, max(70, bg[3])))
+        draw.rounded_rectangle([1, 1, width - 2, height - 2], radius=radius,
+                               fill=glass_bg, outline=(255, 255, 255, 95), width=max(1, min(3, height // 36)))
+        # Subtle top glass sheen
+        draw.rounded_rectangle([3, 2, width - 4, max(4, height // 3)], radius=max(2, radius - 2),
+                               fill=(255, 255, 255, 26))
+    elif st == "neon":
+        glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        gdraw = ImageDraw.Draw(glow)
+        neon_col = (fg[0], fg[1], fg[2], 210)
+        gdraw.rounded_rectangle([4, 4, width - 5, height - 5], radius=radius,
+                                outline=neon_col, width=max(2, min(6, height // 20)))
+        glow = glow.filter(ImageFilter.GaussianBlur(max(2.0, min(8.0, height / 16.0))))
+        image.alpha_composite(glow)
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle([4, 4, width - 5, height - 5], radius=radius,
+                               fill=(10, 14, 22, 205), outline=neon_col, width=2)
+    elif st == "gradient":
+        grad = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        gdraw = ImageDraw.Draw(grad)
+        c1 = (bg[0], bg[1], bg[2], max(210, bg[3]))
+        c2 = (min(255, bg[0] + 48), min(255, bg[1] + 24), min(255, bg[2] + 64), max(220, bg[3]))
+        for x_col in range(width):
+            frac = x_col / max(1, width - 1)
+            col = tuple(int(c1[i] * (1.0 - frac) + c2[i] * frac) for i in range(4))
+            gdraw.line([(x_col, 0), (x_col, height)], fill=col)
+        mask = Image.new("L", (width, height), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=255)
+        image.paste(grad, (0, 0), mask)
+        draw = ImageDraw.Draw(image)
+    elif st == "ribbon":
+        draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=max(4, radius // 2), fill=bg)
+        bar_w = max(5, int(width * 0.022))
+        accent_bar = (fg[0], fg[1], fg[2], 255) if fg != (255, 255, 255, 255) else (56, 189, 248, 255)
+        draw.rounded_rectangle([0, 0, bar_w, height - 1], radius=max(2, bar_w // 2), fill=accent_bar)
+    elif st == "caption":
+        draw.rectangle([0, 0, width - 1, height - 1], fill=(8, 10, 14, 225))
+        draw.rectangle([0, height - max(2, height // 24), width - 1, height - 1],
+                       fill=(56, 189, 248, 235))
+
+    eff_stroke = int(stroke_width)
+    if st == "outline" and eff_stroke <= 0:
+        eff_stroke = max(2, int(font_size * 0.08))
+
+    padding_x = max(6, int(width * (0.07 if st == "ribbon" else 0.045)))
+    padding_y = max(3, int(height * 0.10))
+    font, lines = _fit_multiline_font(
+        draw, text, (max(8, width - 2 * padding_x), max(8, height - 2 * padding_y)),
+        font_size, family=font_family, bold=font_bold, italic=font_italic, stroke_width=eff_stroke,
+    )
+    joined = "\n".join(lines)
+    spacing = max(2, int(getattr(font, "size", 16) * 0.22))
+    align = text_align if text_align in ("left", "center", "right") else "center"
+    bbox = draw.multiline_textbbox((0, 0), joined, font=font, spacing=spacing,
+                                   align=align, stroke_width=eff_stroke)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+    if align == "left":
+        tx = padding_x - bbox[0]
+    elif align == "right":
+        tx = width - padding_x - text_w - bbox[0]
+    else:
+        tx = (width - text_w) // 2 - bbox[0]
+    ty = (height - text_h) // 2 - bbox[1]
+
+    if shadow:
+        sh_off = max(2, int(getattr(font, "size", 18) * 0.07))
+        sh_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        ImageDraw.Draw(sh_layer).multiline_text(
+            (tx + sh_off, ty + sh_off), joined, font=font, spacing=spacing,
+            align=align, fill=(0, 0, 0, 165), stroke_width=eff_stroke, stroke_fill=(0, 0, 0, 165),
+        )
+        sh_layer = sh_layer.filter(ImageFilter.GaussianBlur(max(1.0, sh_off * 0.7)))
+        image.alpha_composite(sh_layer)
+        draw = ImageDraw.Draw(image)
+
+    draw.multiline_text(
+        (tx, ty), joined, font=font, spacing=spacing, align=align,
+        fill=fg, stroke_width=eff_stroke, stroke_fill=stroke_rgba if eff_stroke > 0 else None,
+    )
     return image
 
 
@@ -191,13 +414,27 @@ def render_text_png(
     background: str = "#101418cc",
     style: str = "badge",
     out: Path | None = None,
+    *,
+    font_family: str = "",
+    font_bold: bool = True,
+    font_italic: bool = False,
+    text_align: str = "center",
+    stroke_width: int = 0,
+    stroke_color: str = "#000000",
+    shadow: bool = True,
 ) -> Path:
-    """Render a text badge with a transparent surround."""
+    """Render a text overlay PNG with a transparent surround."""
     width, height = max(8, int(width)), max(8, int(height))
-    image = render_text_image(text, width, height, font_size, color, background, style)
+    image = render_text_image(
+        text, width, height, font_size, color, background, style,
+        font_family=font_family, font_bold=font_bold, font_italic=font_italic,
+        text_align=text_align, stroke_width=stroke_width, stroke_color=stroke_color,
+        shadow=shadow,
+    )
     if out is None:
         digest = hashlib.sha1(
-            f"{text}|{width}x{height}|{font_size}|{color}|{background}|{style}".encode()
+            f"{text}|{width}x{height}|{font_size}|{color}|{background}|{style}|"
+            f"{font_family}|{font_bold}|{font_italic}|{text_align}|{stroke_width}|{stroke_color}|{shadow}".encode()
         ).hexdigest()[:16]
         out = config.cache_dir() / "overlays" / f"text-{digest}.png"
     out = Path(out)
@@ -902,6 +1139,13 @@ def render_layer(layer, canvas_w: int, canvas_h: int,
             color=layer.color,
             background=layer.background,
             style=layer.style,
+            font_family=getattr(layer, "font_family", ""),
+            font_bold=bool(getattr(layer, "font_bold", True)),
+            font_italic=bool(getattr(layer, "font_italic", False)),
+            text_align=getattr(layer, "text_align", "center"),
+            stroke_width=int(getattr(layer, "stroke_width", 0)),
+            stroke_color=getattr(layer, "stroke_color", "#000000"),
+            shadow=bool(getattr(layer, "shadow", True)),
         )
     if layer.kind in ("logo", "image"):
         source = Path(layer.source).expanduser()

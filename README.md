@@ -9,8 +9,9 @@
 AnyCam uses a broadcast-inspired studio layout built for fast live switching and minimal clutter:
 
 - **Top Command Bar:** Project menu, Studio Mode (`Preview` + `Program` with `Cut` and `Transition`), live status pill, canvas resolution & FPS selectors (including `1080×1920` and `720×1280` 9:16 vertical presets), `Start/Stop preview`, `Virtual cam`, `Record`, `Go Live (N)`, and `Settings`.
-- **Slim Left Icon Rail:** One-click switching across `Layouts`, `Effects`, `Stage`, `Scenes`, and `Stream`, plus instant shortcuts for `Sources`, `Audio`, whiteboard `Draw`, `Phone (QR)`, and `Settings`.
-- **Hero Program Monitor & Platform Strip:** Rounded canvas with a floating toolbar (`Select`, `Crop`, `Draw`, `Snapshot`, `Multi-view`, `Fullscreen`) and an always-visible **PLATFORMS** badge strip (**YouTube, Twitch, TikTok Live, Kick, Facebook, Instagram, X, Rumble, Custom**) for one-click multistream arming and per-platform live status dots.
+- **Slim Left Icon Rail:** One-click switching across `Layouts`, `Effects`, `Stage`, `Scenes`, `Stream`, and `Widgets`, plus instant shortcuts for `Sources`, `Audio`, whiteboard `Draw`, `Phone (QR)`, and `Settings`.
+- **Hero Program Monitor & Platform Strip:** Rounded canvas with a floating toolbar (`Select`, `Crop`, `Draw`, `Snapshot`, `Multi-view`, `Fullscreen`), double-click-to-edit on text/widget overlays, and an always-visible **PLATFORMS** badge strip (**YouTube, Twitch, TikTok Live, Kick, Facebook, Instagram, X, Rumble, Custom**) for one-click multistream arming and per-platform live status dots.
+- **Text & Broadcast Widgets Studio:** Dedicated **Widgets** inspector (`Add` visual gallery + `Edit` live inspector) with **Rich Text** (system fonts, bold/italic, multi-line wrap, alignment, 8 broadcast styles including `glass`/`neon`/`gradient`/`ribbon`/`caption`, outline stroke, drop shadow), **Lower Thirds** (9 templates with instant slide-in replay), **Social Handle Callout** (rotating brand badges), **Live Goal Bar** (`+1`/`+5`/`+10` quick buttons & completion pulse), **Counter / 2-Team Scoreboard**, **Now Playing** (async Linux MPRIS / Spotify / AnyCam Music + animated equalizer), **Countdown Timer** (pause/play, `+1m`/`+5m`, finish banner), **Live Clock**, **News Ticker**, **QR Code Card**, and **Web Widgets** (StreamElements / Streamlabs / TikFinity / OBS Browser with transparent CSS presets). All native widgets update live with zero canvas rebuild and auto-position cleanly on both 16:9 landscape and 9:16 TikTok vertical scenes.
 - **TikTok 9:16 Vertical Layouts:** Dedicated **TikTok 9:16** (vertical full screen) and **TikTok 2-stack** (top facecam + bottom screen/gameplay) layouts in the **Layouts** tab automatically switch the canvas to `1080×1920` and restore your landscape resolution when switching back.
 - **Bottom Broadcast Dock:** Visual 16:9 **Scenes** deck paired side-by-side with a live **3-channel Audio Mixer** (`Mic`, `Desktop`, `Music`) with instant mute buttons, live gain sliders, and 12-segment LED dB meters.
 - **16 Design Bubble Personalities:** Switch themes live in **Settings → Personality** — defaults to neutral **Obsidian Slate**, with 15 additional WCAG-AA palettes including two light modes (**Paper Daylight**, **Warm Sand**), **Ocean Cobalt**, **Crimson Studio**, **Midnight Neon**, **Solar Gold**, **Nordic Frost**, and optional **Mint Studio**.
@@ -32,7 +33,7 @@ AnyCam uses a broadcast-inspired studio layout built for fast live switching and
 ## Quick start
 
 ```bash
-pip install anycam-1.8.0.tar.gz     # from the GitHub release, or from a checkout:
+pip install anycam-1.9.0.tar.gz     # from the GitHub release, or from a checkout:
 ./scripts/setup.sh                  # creates .venv with system site-packages
 ./scripts/anycam-gui                # launch the studio (or: python -m anycam gui)
 ./scripts/install-desktop.sh        # optional: add AnyCam to your app menu
@@ -123,7 +124,7 @@ Everything stays local: no telemetry, no accounts, no update checks. Stream keys
 
 ## Releases
 
-**v1.8.0** is the latest tagged release; **Settings → About** shows the installed version and runtime details. Pushing a `vX.Y.Z` tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build and publish the source tarball, wheel, `.deb`, Arch `.pkg.tar.zst`, and `SHA256SUMS`. See [CHANGELOG.md](CHANGELOG.md).
+**v1.9.0** is the latest tagged release; **Settings → About** shows the installed version and runtime details. Pushing a `vX.Y.Z` tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build and publish the source tarball, wheel, `.deb`, Arch `.pkg.tar.zst`, and `SHA256SUMS`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Develop
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+import weakref
 
 import numpy as np
 
@@ -679,8 +680,58 @@ def generator_key(name: str) -> str:
     return name if name in GENERATORS else "tunnel"
 
 
+def _run_procedural_loop(
+    stop_ev: threading.Event,
+    appsrc_ref: weakref.ReferenceType,
+    generator,
+    key: str,
+    fps: int,
+) -> None:
+    started = time.monotonic()
+    interval = 1.0 / fps
+    next_frame = started
+    duration = int(Gst.SECOND / fps)
+    last: bytes | None = None
+    failures = 0
+    while not stop_ev.is_set():
+        next_frame += interval
+        appsrc = appsrc_ref()
+        if appsrc is None:
+            return
+        try:
+            playing = appsrc.get_state(0)[1] == Gst.State.PLAYING
+        except Exception:  # noqa: BLE001 - the element is going away
+            return
+        if playing:
+            try:
+                last = generator.frame(time.monotonic() - started).tobytes()
+            except Exception as exc:  # noqa: BLE001 - keep the picture alive
+                # An uncaught error used to end this thread: the stage or
+                # animation froze and nothing said why.  Log it and keep
+                # showing the last good frame.
+                failures += 1
+                if failures == 1 or failures % 300 == 0:
+                    print(f"[procedural] {key} frame failed ({failures}x): {exc!r}",
+                          file=sys.stderr, flush=True)
+            if last is not None:
+                buffer = Gst.Buffer.new_wrapped(last)
+                buffer.duration = duration
+                appsrc.emit("push-buffer", buffer)
+        appsrc = None
+        delay = next_frame - time.monotonic()
+        if delay > 0:
+            stop_ev.wait(delay)
+        else:
+            next_frame = time.monotonic()  # fell behind: do not burst
+
+
 class ProceduralSource:
-    """An ``appsrc`` that is fed frames from a generator on its own thread."""
+    """An ``appsrc`` fed frames from a generator on its own thread.
+
+    The feeder thread starts lazily when GStreamer emits ``need-data`` (so
+    graphs built only for inspection spawn zero threads) and holds only a weak
+    reference to ``appsrc`` so abandoned sources stop automatically on GC.
+    """
 
     def __init__(self, name: str, element_name: str, width: int, height: int,
                  fps: int, generator=None, size: tuple[int, int] | None = None) -> None:
@@ -709,43 +760,31 @@ class ProceduralSource:
         appsrc.set_property("leaky-type", 2)
         self.appsrc = appsrc
         self._stop = threading.Event()
-        self._thread = threading.Thread(
-            target=self._run, name=f"anycam-backdrop-{self.key}", daemon=True)
-        self._thread.start()
+        self._start_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._finalizer = weakref.finalize(self, self._stop.set)
+        self_ref = weakref.ref(self)
 
-    def _run(self) -> None:
-        started = time.monotonic()
-        interval = 1.0 / self.fps
-        next_frame = started
-        duration = int(Gst.SECOND / self.fps)
-        last: bytes | None = None
-        failures = 0
-        while not self._stop.is_set():
-            next_frame += interval
-            try:
-                playing = self.appsrc.get_state(0)[1] == Gst.State.PLAYING
-            except Exception:  # noqa: BLE001 - the element is going away
+        def _on_need_data(_src, _length) -> None:
+            owner = self_ref()
+            if owner is not None:
+                owner._ensure_started()
+
+        self._need_data_id = appsrc.connect("need-data", _on_need_data)
+
+    def _ensure_started(self) -> None:
+        if self._stop.is_set():
+            return
+        with self._start_lock:
+            if self._stop.is_set() or (self._thread is not None and self._thread.is_alive()):
                 return
-            if playing:
-                try:
-                    last = self.generator.frame(time.monotonic() - started).tobytes()
-                except Exception as exc:  # noqa: BLE001 - keep the picture alive
-                    # An uncaught error used to end this thread: the stage or
-                    # animation froze and nothing said why.  Log it and keep
-                    # showing the last good frame.
-                    failures += 1
-                    if failures == 1 or failures % 300 == 0:
-                        print(f"[procedural] {self.key} frame failed ({failures}x): {exc!r}",
-                              file=sys.stderr, flush=True)
-                if last is not None:
-                    buffer = Gst.Buffer.new_wrapped(last)
-                    buffer.duration = duration
-                    self.appsrc.emit("push-buffer", buffer)
-            delay = next_frame - time.monotonic()
-            if delay > 0:
-                self._stop.wait(delay)
-            else:
-                next_frame = time.monotonic()  # fell behind: do not burst
+            self._thread = threading.Thread(
+                target=_run_procedural_loop,
+                args=(self._stop, weakref.ref(self.appsrc), self.generator, self.key, self.fps),
+                name=f"anycam-backdrop-{self.key}",
+                daemon=True,
+            )
+            self._thread.start()
 
     def stop(self) -> None:
         """Stop feeding frames and finish the stream.
@@ -755,8 +794,15 @@ class ProceduralSource:
         the whole picture.  End-of-stream tells it this pad is done.
         """
         self._stop.set()
-        if threading.current_thread() is not self._thread:
-            self._thread.join(timeout=1.0)
+        handler_id, self._need_data_id = getattr(self, "_need_data_id", 0), 0
+        if handler_id:
+            try:
+                self.appsrc.disconnect(handler_id)
+            except Exception:  # noqa: BLE001 - the element may already be gone
+                pass
+        thread = self._thread
+        if thread is not None and threading.current_thread() is not thread:
+            thread.join(timeout=1.0)
         try:
             self.appsrc.emit("end-of-stream")
         except Exception:  # noqa: BLE001 - the element may already be gone

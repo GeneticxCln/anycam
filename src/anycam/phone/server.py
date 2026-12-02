@@ -513,7 +513,7 @@ class PhoneService:
             return self._watch_jpeg, self._watch_seq
 
     def push_watch_frame(self, raw: bytes, width: int, height: int, fmt: str = "RGBA",
-                         *, max_fps: float = 15.0) -> None:
+                         *, max_fps: float = 15.0, stride: int = 0) -> None:
         """Encode and broadcast a preview frame to active LAN /watch viewers (zero cost when idle)."""
         if not self.watch_enabled:
             return
@@ -528,7 +528,10 @@ class PhoneService:
             from PIL import Image
 
             mode = "RGBA" if fmt == "RGBA" else "RGB"
-            img = Image.frombytes(mode, (int(width), int(height)), raw)
+            if stride and stride > 0:
+                img = Image.frombytes(mode, (int(width), int(height)), raw, "raw", mode, int(stride))
+            else:
+                img = Image.frombytes(mode, (int(width), int(height)), raw)
             if mode == "RGBA":
                 img = img.convert("RGB")
             buf = io.BytesIO()

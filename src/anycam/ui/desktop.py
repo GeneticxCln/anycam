@@ -140,6 +140,24 @@ class DesktopMixin:
         self._update_tray_status()
         return bypassed
 
+    def restore_bypassed_effects(self, *, restart: bool = False) -> bool:
+        """Restore real layer effects before teardown so bypass never wipes saved effects."""
+        if not bool(getattr(self, "_effects_bypassed", False)):
+            return False
+        from ..model import Effects
+
+        saved = getattr(self, "_bypass_saved_effects", None) or {}
+        for scene in self.project.scenes:
+            for layer in scene.layers:
+                if layer.id in saved:
+                    layer.effects = Effects.from_dict(saved[layer.id])
+        saved.clear()
+        self._effects_bypassed = False
+        if restart and self.engine is not None:
+            self.restart_engine()
+        self._update_tray_status()
+        return True
+
     def _stop_desktop_integration(self) -> None:
         tray, self._tray = self._tray, None
         if tray is not None:

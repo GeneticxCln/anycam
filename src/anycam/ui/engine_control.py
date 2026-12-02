@@ -224,6 +224,8 @@ class EngineMixin:
         if self._lost_cameras:
             devices = ", ".join(sorted(set(self._lost_cameras.values())))
             self._status(f"Preview running · waiting for camera: {devices}")
+        if hasattr(self, "_update_tray_status"):
+            self._update_tray_status()
 
     def stop_engine(self, *, clear_preview: bool = True) -> None:
         self.timer.stop()
@@ -291,7 +293,8 @@ class EngineMixin:
         """Stop every QTimer owned by the window during shutdown."""
         for attr in (
             "timer", "_camera_watch", "_transform_timer", "_autosave_timer",
-            "_vcam_udev_timer", "_canvas_apply_timer", "_model_download_timer",
+            "_vcam_udev_timer", "_vcam_on_demand_timer", "_widget_push_timer",
+            "_canvas_apply_timer", "_model_download_timer",
             "_camera_mode_timer", "_preview_resize_timer", "_diag_timer",
             "_fix_timer", "_pool_sweep_timer", "_pool_retain_timer",
             "_first_run_timer",
@@ -336,6 +339,8 @@ class EngineMixin:
             ("phone link", self._stop_phone_link),
             ("desktop integration", self._stop_desktop_integration),
             ("source pool", lambda: self._run_with_ui(self._source_pool.stop, allow_closing=True)),
+            ("restore bypassed effects", lambda: self.restore_bypassed_effects(restart=False)
+             if hasattr(self, "restore_bypassed_effects") else None),
             ("project save", self._save_if_needed),
             ("screen sessions", lambda: self._run_with_ui(self._close_screen_sessions, allow_closing=True)),
         )
@@ -560,7 +565,7 @@ class EngineMixin:
                                  time.monotonic())
         phone = getattr(self, "_phone_service", None)
         if phone is not None and phone.watch_enabled and phone.watch_clients > 0:
-            phone.push_watch_frame(raw, width, height, fmt)
+            phone.push_watch_frame(raw, width, height, fmt, stride=stride)
 
     def _update_source_status(self) -> None:
         """A running canvas is not proof that its inputs are fresh."""

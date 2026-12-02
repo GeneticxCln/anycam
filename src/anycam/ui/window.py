@@ -46,9 +46,10 @@ from .project_io import ProjectIOMixin  # noqa: E402
 from .engine_control import EngineMixin  # noqa: E402
 from .desktop import DesktopMixin  # noqa: E402
 from .phone import PhoneMixin  # noqa: E402
+from .widgets_panel import WidgetsPanelMixin  # noqa: E402
 
 
-class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, PhoneMixin,
+class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, PhoneMixin,
                   QMainWindow):
     """The standalone studio window."""
 
@@ -245,6 +246,7 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
         self.preview.geometry_changed.connect(self._preview_geometry)
         self.preview.edit_started.connect(self._preview_edit_started)
         self.preview.edit_finished.connect(self._preview_edit_finished)
+        self.preview.layer_double_clicked.connect(self.focus_widget_editor)
         self.preview.context_menu_requested.connect(self._preview_context_menu)
         self._setup_preview_output()
         preview_layout.addWidget(self.preview, 1)
@@ -352,8 +354,10 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
         snapshot.setData("snapshot")
 
         if layer is not None:
+            from .. import widgets as _widgets
+
             menu.addSeparator()
-            if layer.kind in ("ticker", "lower_third", "clock", "timer"):
+            if layer.kind in _widgets.WIDGET_KINDS:
                 edit = menu.addAction(f"Edit {layer.name}…")
                 edit.setData("edit")
             rename = menu.addAction("Rename…")
@@ -390,7 +394,10 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
         elif data == "snapshot":
             self.snapshot()
         elif data == "edit":
-            self.edit_overlay(layer_id)
+            if hasattr(self, "focus_widget_editor") and hasattr(self, "_widgets_inspector_index"):
+                self.focus_widget_editor(layer_id)
+            else:
+                self.edit_overlay(layer_id)
         elif data == "rename":
             self.rename_layer(layer_id)
         elif data == "lock":

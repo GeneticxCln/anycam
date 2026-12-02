@@ -1505,18 +1505,28 @@ def animation_chain(preset: str, width: int, height: int, fps: int,
     return chain
 
 
-ANIMATED_KINDS = ("ticker", "lower_third", "gif", "drawing", "particles", "clock", "timer")
+ANIMATED_KINDS = (
+    "text", "ticker", "lower_third", "gif", "drawing", "particles",
+    "clock", "timer", "social", "goal", "counter", "now_playing", "qr",
+)
 
 
-def animated_chain(layer, width: int, height: int, fps: int) -> SourceChain:
-    """Ticker, lower third or animated image, drawn procedurally with alpha."""
-    from . import animated
+def animated_chain(layer, width: int, height: int, fps: int, *,
+                   canvas_h: int | None = None, media_file: str = "") -> SourceChain:
+    """Rich text, ticker, lower third, live widgets or animated image, drawn with alpha."""
+    from . import animated, widgets
 
     kind = layer.kind
     width, height = max(8, int(width)), max(8, int(height))
-    if kind == "ticker":
+    wd = getattr(layer, "widget_data", None) or {}
+    if kind == "text":
+        generator = widgets.RichTextOverlay(width, height, layer, canvas_h=canvas_h)
+        size = (width, height)
+        fps = min(int(fps), 8)
+    elif kind == "ticker":
+        speed = float(wd.get("speed", 0.12) or 0.12)
         generator = animated.Ticker(width, height, layer.source, layer.color,
-                                    layer.background)
+                                    layer.background, speed=speed)
         size = (width, height)
     elif kind == "lower_third":
         name, title, color, background, accent = animated.lower_third_style(
@@ -1526,9 +1536,33 @@ def animated_chain(layer, width: int, height: int, fps: int) -> SourceChain:
     elif kind == "clock":
         generator = animated.Clock(width, height, layer.source, layer.color, layer.background)
         size = (width, height)
+        fps = min(int(fps), 6)
     elif kind == "timer":
-        generator = animated.Timer(width, height, layer.source, layer.color, layer.background)
+        finish_text = str(wd.get("finish_text") or "")
+        generator = animated.Timer(width, height, layer.source, layer.color, layer.background,
+                                   finish_text=finish_text)
         size = (width, height)
+        fps = min(int(fps), 6)
+    elif kind == "social":
+        generator = widgets.SocialCallout(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+    elif kind == "goal":
+        generator = widgets.GoalBar(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 12)
+    elif kind == "counter":
+        generator = widgets.CounterWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 8)
+    elif kind == "now_playing":
+        generator = widgets.NowPlayingWidget(
+            width, height, wd, layer.color, layer.background, fallback_track=media_file)
+        size = (width, height)
+        fps = min(int(fps), 15)
+    elif kind == "qr":
+        generator = widgets.QrWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 6)
     elif kind == "particles":
         from . import particles
         generator, size = particles.make(layer.source, width, height)
@@ -1644,11 +1678,21 @@ def web_chain(url: str, width: int, height: int, fps: int, layer=None) -> Source
         f"video/x-raw,format=RGBA,width={width},height={height},framerate={web_fps}/1"))
     stop_ev = threading.Event()
     step_ns = Gst.SECOND // web_fps
+    start_lock = threading.Lock()
+    worker_holder: list[threading.Thread | None] = [None]
+
+    import weakref
+
+    src_ref = weakref.ref(src)
+    weakref.finalize(chain, stop_ev.set)
 
     def pump() -> None:
         index = 0
         interval = 1.0 / web_fps
         while not stop_ev.is_set():
+            cur_src = src_ref()
+            if cur_src is None:
+                break
             started = time.monotonic()
             arr = gen.frame(started)
             data = arr.tobytes()
@@ -1657,22 +1701,37 @@ def web_chain(url: str, width: int, height: int, fps: int, layer=None) -> Source
             buf.duration = step_ns
             index += 1
             try:
-                ret = src.emit("push-buffer", buf)
+                ret = cur_src.emit("push-buffer", buf)
             except Exception:  # noqa: BLE001
                 break
+            cur_src = None
             if ret not in (Gst.FlowReturn.OK, Gst.FlowReturn.FLUSHING):
                 stop_ev.wait(0.1)
                 continue
             elapsed = time.monotonic() - started
             stop_ev.wait(max(0.005, interval - elapsed))
 
-    worker = threading.Thread(target=pump, name="anycam-web-source", daemon=True)
-    worker.start()
+    def ensure_started(*_args) -> None:
+        if stop_ev.is_set():
+            return
+        with start_lock:
+            if stop_ev.is_set() or (worker_holder[0] is not None and worker_holder[0].is_alive()):
+                return
+            t = threading.Thread(target=pump, name="anycam-web-source", daemon=True)
+            worker_holder[0] = t
+            t.start()
+
+    need_data_id = src.connect("need-data", ensure_started)
 
     def cleanup() -> None:
         stop_ev.set()
-        if worker.is_alive():
-            worker.join(timeout=1.0)
+        try:
+            src.disconnect(need_data_id)
+        except Exception:  # noqa: BLE001
+            pass
+        w = worker_holder[0]
+        if w is not None and w.is_alive():
+            w.join(timeout=1.0)
         gen.close()
 
     chain.cleanup.append(cleanup)
@@ -1688,7 +1747,8 @@ def web_chain(url: str, width: int, height: int, fps: int, layer=None) -> Source
 def build_chain(layer, width: int, height: int, fps: int, screen_node: int | None = None,
                 screen_fd: int | None = None, canvas: tuple[int, int] | None = None,
                 screen_size: tuple[int, int] | None = None,
-                screen_flip: str | None = None) -> SourceChain:
+                screen_flip: str | None = None,
+                media_file: str = "") -> SourceChain:
     kind = layer.kind
     canvas_w, canvas_h = canvas or (width, height)
     if kind == "web":
@@ -1732,7 +1792,7 @@ def build_chain(layer, width: int, height: int, fps: int, screen_node: int | Non
     if kind == "animation":
         return animation_chain(layer.source, width, height, fps, layer)
     if kind in ANIMATED_KINDS:
-        return animated_chain(layer, width, height, fps)
+        return animated_chain(layer, width, height, fps, canvas_h=canvas_h, media_file=media_file)
     if kind == "template":
         return template_chain(width, height, fps)
     raise ValueError(f"unsupported layer kind: {kind}")

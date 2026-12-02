@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from .. import config, credentials, effect_worker, packs, streaming
 from .. import effects as effect_library
 from ..engine.outputs.vcam import pipewire_available
+from . import theme
 from .studio_widgets import ToggleSwitch, platform_badge_icon
 from .theme import STYLE  # noqa: F401
 from .layout_history import LayoutHistory  # noqa: F401
@@ -336,6 +337,7 @@ class OutputPanelMixin:
             return
         self._platform_syncing = True
         try:
+            active_theme = getattr(self, "_personality", None) or theme.current_personality()
             for pid in streaming.PLATFORM_ORDER:
                 spec = streaming.PLATFORMS[pid]
                 target = self.project.output.target_for(pid)
@@ -382,6 +384,10 @@ class OutputPanelMixin:
                     chip.style().polish(chip)
 
                     toggle = view["toggle"]
+                    toggle.set_colors(
+                        spec.color if pid != "x" else "#38bdf8",
+                        active_theme.button_border,
+                    )
                     if toggle.isChecked() != bool(target.enabled):
                         toggle.blockSignals(True)
                         toggle.setChecked(bool(target.enabled))
@@ -698,6 +704,8 @@ class OutputPanelMixin:
             return problem
         self.project.output.rtmp_extra_urls.append(url)
         self.extra_list.addItem(config.redact_url(url))
+        if hasattr(self, "_sync_live_buttons"):
+            self._sync_live_buttons()
         self._mark_dirty()
         if self.live and self.engine is not None:
             self.restart_engine()
@@ -713,6 +721,8 @@ class OutputPanelMixin:
             return
         del self.project.output.rtmp_extra_urls[row]
         self.extra_list.takeItem(row)
+        if hasattr(self, "_sync_live_buttons"):
+            self._sync_live_buttons()
         self._mark_dirty()
         if self.live and self.engine is not None:
             self.restart_engine()

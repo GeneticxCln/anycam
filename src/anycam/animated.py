@@ -60,10 +60,11 @@ class Ticker:
         # Scroll speed as a fraction of the bar width per second.
         self._speed = max(0.02, float(speed)) * self.width
 
-    def reconfigure(self, text: str, color: str, background: str) -> None:
-        """Change the text and colours while it is running."""
-        fresh = Ticker(self.width, self.height, text, color, background,
-                       self._speed_fraction)
+    def reconfigure(self, text: str, color: str, background: str,
+                    speed: float | None = None) -> None:
+        """Change the text, colours and optional speed while it is running."""
+        spd = self._speed_fraction if speed is None else max(0.02, min(0.6, float(speed)))
+        fresh = Ticker(self.width, self.height, text, color, background, spd)
         with self._lock:
             self.__dict__.update({k: v for k, v in fresh.__dict__.items() if k != "_lock"})
 
@@ -79,6 +80,11 @@ class Ticker:
 # is ``name|title|template``; an unknown or missing template is "Classic".
 LOWER_THIRD_TEMPLATES: dict[str, tuple[str, str, str]] = {
     "Classic": ("#ffffff", "#101418e6", "#5eead0"),
+    "Obsidian Pro": ("#f1f5f9", "#0f141df0", "#38bdf8"),
+    "TikTok Neon": ("#ffffff", "#0b0d12f2", "#FE2C55"),
+    "Twitch Violet": ("#ffffff", "#1a102cf0", "#9146FF"),
+    "YouTube Red": ("#ffffff", "#141418f2", "#FF0000"),
+    "Kick Neon": ("#ffffff", "#0b0e0ff2", "#53FC18"),
     "Glass": ("#ffffff", "#ffffff33", "#ffffff"),
     "Bold": ("#101418", "#facc15f2", "#101418"),
     "Broadcast": ("#ffffff", "#1d4ed8f0", "#f97316"),
@@ -270,39 +276,74 @@ def format_timer(seconds: float) -> str:
 
 
 class Timer:
-    """A countdown or stopwatch badge.  Showing the layer starts it again."""
+    """A countdown or stopwatch badge with live pause, resume, add-time, and finish text."""
 
     label = "Timer"
     WARN_SECONDS = 10
 
     def __init__(self, width: int, height: int, source: str = "countdown:300",
-                 color: str = "#ffffff", background: str = "#101418cc") -> None:
+                 color: str = "#ffffff", background: str = "#101418cc",
+                 finish_text: str = "") -> None:
         self._lock = threading.Lock()
         self.width, self.height = max(8, int(width)), max(8, int(height))
         self._mode, self._total = parse_timer(source)
         self._color, self._background = color, background
+        self._finish_text = (finish_text or "").strip()
         self._start: float | None = None
+        self._paused: bool = False
+        self._paused_elapsed: float = 0.0
+        self._last_t: float = 0.0
         self._shown = ""
         self._frame: np.ndarray | None = None
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
 
     def restart(self) -> None:
         with self._lock:
             self._start = None
+            self._paused = False
+            self._paused_elapsed = 0.0
+            self._shown = ""
 
-    def reconfigure(self, source: str, color: str, background: str) -> None:
+    def toggle_pause(self) -> bool:
+        with self._lock:
+            if not self._paused:
+                self._paused_elapsed = max(0.0, self._last_t - self._start) if self._start is not None else 0.0
+                self._paused = True
+            else:
+                self._start = self._last_t - self._paused_elapsed
+                self._paused = False
+            self._shown = ""
+            return self._paused
+
+    def add_seconds(self, delta: float) -> None:
+        with self._lock:
+            self._total = max(0.0, self._total + float(delta))
+            self._shown = ""
+
+    def reconfigure(self, source: str, color: str, background: str,
+                    finish_text: str | None = None) -> None:
         with self._lock:
             self._mode, self._total = parse_timer(source)
             self._color, self._background = color, background
-            self._start, self._shown, self._frame = None, "", None
+            if finish_text is not None:
+                self._finish_text = (finish_text or "").strip()
+            self._start, self._paused, self._paused_elapsed = None, False, 0.0
+            self._shown, self._frame = "", None
 
     def reading(self, t: float) -> tuple[str, bool]:
         """``(text, warning)`` at generator time ``t`` (starts the clock on first use)."""
+        self._last_t = t
         if self._start is None:
             self._start = t
-        elapsed = max(0.0, t - self._start)
+        elapsed = self._paused_elapsed if self._paused else max(0.0, t - self._start)
         if self._mode == "stopwatch":
             return format_timer(elapsed), False
         left = max(0.0, self._total - elapsed)
+        if left <= 0.0 and self._finish_text:
+            return self._finish_text, True
         # whole seconds, rounded up, so 00:00 shows only when it is really over
         shown = int(left) + (0 if left == int(left) else 1)
         return format_timer(shown), shown <= self.WARN_SECONDS

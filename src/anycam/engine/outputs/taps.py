@@ -48,14 +48,16 @@ class VcamTapMixin:
             out_w = int(getattr(self.vcam_output, "width", self.canvas_w))
             out_h = int(getattr(self.vcam_output, "height", self.canvas_h))
             out_fps = int(getattr(self.vcam_output, "fps", self.fps))
-            caps_text = caps_string(out_w, out_h, out_fps, "RGBA")
+            # Enforce square pixels + letterboxing/pillarboxing so 9:16 TikTok
+            # vertical scenes stay undistorted inside a 16:9 virtual camera.
+            caps_text = caps_string(out_w, out_h, out_fps, "RGBA") + ",pixel-aspect-ratio=1/1"
             queue = make("queue", "queue_vcam", max_size_buffers=4,
                          max_size_time=200_000_000)
             queue.set_property("leaky", 2)  # downstream: drop old buffers
             valve = make("valve", "vcam_valve", drop=False)
             # 4-tap scaling keeps a downscaled 4K canvas crisp when the
             # existing vcam mode is smaller than the current canvas.
-            scale = make("videoscale", "vcam_scale", method=2)
+            scale = make("videoscale", "vcam_scale", method=2, add_borders=True)
             rate = make("videorate", "vcam_rate")
             caps = caps_filter(caps_text, "vcam_caps")
             appsink = make("appsink", "vcam_appsink", emit_signals=True,
@@ -135,7 +137,8 @@ class VcamTapMixin:
                 out_w = int(getattr(output, "width", self.canvas_w))
                 out_h = int(getattr(output, "height", self.canvas_h))
                 out_fps = int(getattr(output, "fps", self.fps))
-                new_caps = Gst.Caps.from_string(caps_string(out_w, out_h, out_fps, "RGBA"))
+                new_caps = Gst.Caps.from_string(
+                    caps_string(out_w, out_h, out_fps, "RGBA") + ",pixel-aspect-ratio=1/1")
                 old_caps = caps_el.get_property("caps")
                 if old_caps is None or not old_caps.is_equal(new_caps):
                     caps_el.set_property("caps", new_caps)

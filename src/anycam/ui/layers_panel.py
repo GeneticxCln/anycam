@@ -709,6 +709,11 @@ class LayersMixin:
         self._sync_transform_fields()
         self._sync_effects_controls()
         layer = self.scene.layer(layer_id) if layer_id else None
+        if layer is not None and hasattr(self, "_sync_widgets_panel"):
+            from .. import widgets as _widgets
+
+            if layer.kind in _widgets.WIDGET_KINDS:
+                self._sync_widgets_panel(select_layer_id=layer.id)
         if layer is not None:
             if len(self.preview.selected_ids) > 1:
                 self._status(f"{len(self.preview.selected_ids)} layers selected")

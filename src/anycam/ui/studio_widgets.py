@@ -212,6 +212,12 @@ def studio_icon(name: str, color: str = "#cbd5e1", size: int = 20) -> QIcon:
             right.arcMoveTo(box, 45)
             right.arcTo(box, 45, -90)
             p.drawPath(right)
+    elif name == "widgets":
+        # Rounded widget card with crisp T typography glyph inside
+        p.drawRoundedRect(rect(3.2, 4.2, 17.6, 15.6), 3.0 * u, 3.0 * u)
+        p.drawLine(pt(8.0, 9.2), pt(16.0, 9.2))
+        p.drawLine(pt(12.0, 9.2), pt(12.0, 16.0))
+        p.drawLine(pt(9.8, 16.0), pt(14.2, 16.0))
 
     p.end()
     return QIcon(pixmap)

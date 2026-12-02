@@ -56,6 +56,7 @@ class PreviewWidget(QWidget):
     geometry_changed = Signal(str)
     edit_started = Signal(str)
     edit_finished = Signal(str, bool)
+    layer_double_clicked = Signal(str)
     context_menu_requested = Signal(str, QPoint)
     stroke_finished = Signal(object)     # a finished drawing stroke (dict)
     # The device-pixel size the canvas is shown at changed (resize, screen
@@ -581,6 +582,18 @@ class PreviewWidget(QWidget):
             return
         super().mouseReleaseEvent(event)
 
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or self.edit_mode == "draw":
+            super().mouseDoubleClickEvent(event)
+            return
+        target = self.layer_at(event.position())
+        if target is not None:
+            self.select_layer(target.id)
+            self.layer_double_clicked.emit(target.id)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def contextMenuEvent(self, event) -> None:
         """Right-click a layer: pick it, then let the window offer actions."""
         target = self.layer_at(QPointF(event.pos()))
@@ -893,8 +906,15 @@ class PreviewWidget(QWidget):
             layers = [self.scene.layer(lid) for lid, _ in drag["group"]]
         elif self.scene is not None:
             layers = [self.scene.layer(drag["layer"])]
+        procedural_widgets = (
+            "lower_third", "clock", "timer", "ticker",
+            "social", "goal", "counter", "now_playing", "qr",
+        )
         rebuild = drag["mode"].startswith("crop") or any(
-            layer is not None and layer.kind in ("text", "logo", "image")
+            layer is not None and (
+                layer.kind in ("text", "logo", "image")
+                or (drag["mode"] == "resize" and layer.kind in procedural_widgets)
+            )
             for layer in layers)
         self.edit_finished.emit(drag["layer"], bool(rebuild))
 

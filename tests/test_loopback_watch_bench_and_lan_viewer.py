@@ -454,3 +454,37 @@ def test_gui_lan_watch_checkbox_wires_service_and_note(qapp, tmp_path: Path):
             win._phone_service = None
     finally:
         win.close()
+
+
+def test_bypass_effects_preserves_effects_on_save_and_teardown(qapp, tmp_path: Path):
+    from anycam.gui_many import ManyCamWindow
+    from anycam.model import Project
+
+    proj = default_project()
+    proj.scene.layers[0].effects.filter = "blur"
+    proj.scene.layers[0].effects.brightness = 0.25
+    win = ManyCamWindow(proj)
+    win.headless = True
+    win._persist = False
+    save_file = tmp_path / "project.json"
+    win.project_file = save_file
+    try:
+        # Activate live bypass: in-memory effects are cleared
+        assert win.toggle_effects_bypass() is True
+        assert win.project.scene.layers[0].effects.filter == "none"
+
+        # Saving while bypassed must still write the real user effects to disk
+        # while keeping live bypass active in memory!
+        win._write_project()
+        assert win._effects_bypassed is True
+        assert win.project.scene.layers[0].effects.filter == "none"
+        reloaded = Project.load(save_file)
+        assert reloaded.scene.layers[0].effects.filter == "blur"
+        assert reloaded.scene.layers[0].effects.brightness == pytest.approx(0.25)
+
+        # Teardown restore puts real effects back into the live model
+        assert win.restore_bypassed_effects(restart=False) is True
+        assert win._effects_bypassed is False
+        assert win.project.scene.layers[0].effects.filter == "blur"
+    finally:
+        win.close()

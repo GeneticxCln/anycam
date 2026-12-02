@@ -289,7 +289,7 @@ class LayerMixin:
                     self.report.camera_probe_error = entry.probe_error
                 if entry.screen_error:
                     self.report.screen_error = entry.screen_error
-        elif layer.kind in ("text", "logo", "image", "face"):
+        elif layer.kind in ("logo", "image", "face"):
             if layer.kind == "face":
                 png = Path(layer.source).expanduser()
                 if not png.exists():
@@ -322,6 +322,7 @@ class LayerMixin:
                 canvas=(self.canvas_w, self.canvas_h),
                 screen_size=self.screen_sizes.get(layer.id),
                 screen_flip=self.project.output.screen_flip,
+                media_file=str(getattr(self.project.audio, "media_file", "") or ""),
             )
             self._watch_source_size(chain, layer)
             mode = getattr(chain, "camera_mode", None)
@@ -502,7 +503,7 @@ class LayerMixin:
                 if self.pool.channel_for(spec) == channel}
 
     def update_overlay(self, layer: Layer) -> bool:
-        """Apply a ticker or lower third's edited text and colours live."""
+        """Apply a rich text, ticker, lower third, clock, timer, or widget edit live."""
         control = getattr(self._layer_chains.get(layer.id), "control", None)
         if layer.kind == "particles":
             if control is None or not hasattr(control, "set_source"):
@@ -511,18 +512,42 @@ class LayerMixin:
             return True
         if control is None or not hasattr(control, "reconfigure"):
             return False
-        if layer.kind == "ticker":
-            control.reconfigure(layer.source, layer.color, layer.background)
+        wd = getattr(layer, "widget_data", None) or {}
+        if layer.kind == "text":
+            control.reconfigure(layer)
+        elif layer.kind == "ticker":
+            speed = wd.get("speed")
+            control.reconfigure(layer.source, layer.color, layer.background,
+                                speed=float(speed) if speed is not None else None)
         elif layer.kind == "lower_third":
             from .. import animated
 
             name, title, color, background, accent = animated.lower_third_style(
                 layer.source, layer.color, layer.background)
             control.reconfigure(name, title, color, background, accent)
-        elif layer.kind in ("clock", "timer"):
+        elif layer.kind == "clock":
             control.reconfigure(layer.source, layer.color, layer.background)
+        elif layer.kind == "timer":
+            finish_text = str(wd.get("finish_text") or "")
+            control.reconfigure(layer.source, layer.color, layer.background, finish_text=finish_text)
+        elif layer.kind in ("social", "goal", "counter", "now_playing", "qr"):
+            merged = dict(wd)
+            if layer.kind == "now_playing" and not merged.get("fallback_track"):
+                merged["fallback_track"] = str(getattr(self.project.audio, "media_file", "") or "")
+            control.reconfigure(merged, layer.color, layer.background)
         else:
             return False
+        return True
+
+    def control_overlay(self, layer_id: str, action: str, *args) -> bool:
+        """Trigger a live action on an overlay/widget (restart, toggle_pause, add_seconds)."""
+        control = getattr(self._layer_chains.get(layer_id), "control", None)
+        if control is None:
+            return False
+        fn = getattr(control, action, None)
+        if not callable(fn):
+            return False
+        fn(*args)
         return True
 
     def set_layer_strokes(self, layer_id: str, strokes: list[dict]) -> bool:

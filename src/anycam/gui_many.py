@@ -293,6 +293,7 @@ class ManyCamWindow(AnyCamWindow):
             ("stage", "Stage backgrounds"),
             ("scenes", "Scenes & transitions"),
             ("broadcast", "Stream platforms (YouTube, Twitch, TikTok, Kick…)"),
+            ("widgets", "Text & broadcast widgets"),
         )):
             btn = QPushButton()
             btn.setObjectName("railBtn")
@@ -394,6 +395,7 @@ class ManyCamWindow(AnyCamWindow):
         self.preview.geometry_changed.connect(self._preview_geometry)
         self.preview.edit_started.connect(self._preview_edit_started)
         self.preview.edit_finished.connect(self._preview_edit_finished)
+        self.preview.layer_double_clicked.connect(self.focus_widget_editor)
         self.preview.installEventFilter(self)
         self._setup_preview_output()
         self.stage_add_buttons: list[QPushButton] = []
@@ -556,6 +558,7 @@ class ManyCamWindow(AnyCamWindow):
         side.addTab(self._backdrop_tab(), "Stage")
         side.addTab(self._scene_tab(), "Scenes")
         self._stream_inspector_index = side.addTab(self._stream_inspector_tab(), "Stream")
+        self._widgets_inspector_index = side.addTab(self._widgets_tab(), "Widgets")
         side.tabBar().setExpanding(True)
         side.tabBar().setDrawBase(False)
         self.side_tabs = side
@@ -679,6 +682,8 @@ class ManyCamWindow(AnyCamWindow):
                 if isinstance(widget, QPushButton):
                     widget.setIcon(QIcon(_scene_pixmap(scene, accent=p.accent, bg=p.input_bg)))
         self._update_dock_mute_icons(p)
+        if hasattr(self, "_sync_all_platform_widgets"):
+            self._sync_all_platform_widgets()
 
     def _rail_tab_clicked(self, index: int) -> None:
         if 0 <= index < self.side_tabs.count():
@@ -1417,6 +1422,8 @@ class ManyCamWindow(AnyCamWindow):
     def _refresh_layers(self) -> None:
         super()._refresh_layers()
         self._refresh_stage_slots()
+        if hasattr(self, "_sync_widgets_panel"):
+            self._sync_widgets_panel()
 
     # ---------------------------------------------------------------- layout
     def _layouts_tab(self) -> QWidget:

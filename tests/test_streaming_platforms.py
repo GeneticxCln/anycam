@@ -303,3 +303,55 @@ def test_tiktok_layouts_switch_to_vertical_and_restore_landscape(qapp):
     finally:
         win.engine = None
         win.close()
+
+
+def test_vcam_tap_enforces_square_pixels_and_pillarbox_borders():
+    from anycam.model import Layer, Project, Scene
+    from anycam.pipeline import AnyCamEngine
+
+    scene = Scene("s", "S")
+    scene.add_layer(Layer("bg", "test", "BG", source="smpte", box=(0, 0, 1, 1), z=1))
+    proj = Project(name="vcam", scenes=[scene], active_scene="s")
+    proj.output.canvas_w, proj.output.canvas_h = 1080, 1920
+    fake_vcam = SimpleNamespace(
+        active=True, error="", width=1920, height=1080, fps=30,
+        set_canvas_attached=lambda _attached: None,
+    )
+    eng = AnyCamEngine(
+        proj, preview=False, vcam=True, vcam_output=fake_vcam, audio=False, canvas="cpu",
+    ).build()
+    try:
+        vcam_caps = eng.pipeline.get_by_name("vcam_caps")
+        vcam_scale = eng.pipeline.get_by_name("vcam_scale")
+        assert vcam_caps is not None and vcam_scale is not None
+        assert "pixel-aspect-ratio=(fraction)1/1" in vcam_caps.get_property("caps").to_string()
+        assert vcam_scale.get_property("add-borders") is True
+    finally:
+        eng.stop()
+
+
+def test_extra_destination_and_theme_sync_update_stream_controls(qapp):
+    from anycam.gui_many import ManyCamWindow
+    from anycam.ui import theme
+
+    win = ManyCamWindow(default_project())
+    win.headless = True
+    win._persist = False
+    try:
+        # Manual extra RTMP destinations immediately update Go Live count
+        assert win.add_extra_destination("rtmp://live.example.com/app/key1") == ""
+        assert win.add_extra_destination("rtmp://live.example.com/app/key2") == ""
+        assert win.topbar_live_button.text() == "Go Live (2)"
+        win.extra_list.setCurrentRow(1)
+        win._remove_extra_destination()
+        assert win.topbar_live_button.text() == "Go Live"
+
+        # Switching to a light personality updates ToggleSwitch off-track color
+        light = theme.PERSONALITY_BY_KEY["paper-daylight"]
+        win._personality = light
+        win._refresh_studio_chrome(light)
+        tt_toggle = win._platform_card_views["tiktok"][0]["toggle"]
+        assert tt_toggle._off_bg.name().lower() == light.button_border.lower()
+    finally:
+        win.engine = None
+        win.close()

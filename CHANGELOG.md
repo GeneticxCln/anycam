@@ -2,6 +2,18 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.9.0 - 2026-12-02
+
+- **Text & Broadcast Widgets Studio:**
+  - Upgraded the Rich Text engine (`src/anycam/overlay.py`, `src/anycam/model.py`, `src/anycam/widgets.py`) with system font discovery, bold/italic, multi-line word-wrap, alignment (`left` / `center` / `right`), 8 broadcast styles (`badge`, `glass`, `neon`, `gradient`, `ribbon`, `caption`, `outline`, `plain`), configurable outline stroke, drop shadow, and live zero-rebuild editing via `RichTextOverlay`.
+  - Added native live broadcast widgets (`src/anycam/widgets.py`): **Social Handle Callout** (rotating platform brand badges), **Live Goal Bar** (animated progress bar with `+1`/`+5`/`+10` quick controls & completion pulse), **Counter / 2-Team Scoreboard**, **Now Playing** (non-blocking Linux MPRIS / Spotify / AnyCam Music card with animated equalizer bars), and **Scannable QR Code Card** (`segno` / `qrencode`), plus upgraded **Lower Thirds** (5 new brand templates: `TikTok`, `Twitch`, `YouTube`, `Glass`, `Gradient`), **Timer** (`toggle_pause`, `add_seconds`, `finish_text`), and **Ticker** (live scroll speed).
+  - Built a dedicated **Widgets** inspector (`src/anycam/ui/widgets_panel.py`) and 6th left-rail icon with an **Add** visual gallery (11 native + web widgets with TikTok 9:16 portrait-aware placement & StreamElements/Streamlabs/TikFinity CSS presets) and a live **Edit** panel with colour swatches, instant updates, and double-click-to-edit directly on the preview canvas.
+- **Full-project audit & regression fixes:**
+  - Made `ProceduralSource` and `web_chain()` start feeder threads lazily on GStreamer `appsrc` `need-data` with `weakref`-guarded loops and finalizers, eliminating worker thread leaks on unstarted or abandoned pipelines.
+  - Enforced `pixel-aspect-ratio=1/1` and `add_borders=True` on the virtual camera tap (`taps.py`) so 9:16 TikTok vertical scenes pillarbox cleanly instead of stretching horizontally in 16:9 virtual cameras.
+  - Preserved real layer effects when saving or quitting while tray **Bypass effects** is active (`desktop.py`, `project_io.py`, `engine_control.py`), added missing shutdown timer cleanup and immediate tray badge updates on `start_engine()`.
+  - Made `NowPlayingWidget` MPRIS polling asynchronous (non-blocking) with clean `source="mpris"` isolation, added `validate_web_url()` enforcement in the Web Widget editor, enabled drop shadows on `plain` text, triggered crisp procedural widget rebuilds on canvas resize, synced light-theme `ToggleSwitch` tracks and manual extra RTMP live counts, passed row `stride` to the LAN `/watch` MJPEG encoder, and cleaned duplicate keys from `de.json`.
+
 ## 1.8.0 - 2026-12-02
 
 - **Multi-platform streaming & TikTok Live integration:**
