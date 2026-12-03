@@ -227,6 +227,12 @@ class PreviewWidget(QWidget):
     # ------------------------------------------------------------- selection
     def set_scene(self, scene: Scene | None) -> None:
         self.scene = scene
+        self._drag = None
+        self._stroke = None
+        self._guides = []
+        self._spacing = []
+        if hasattr(self, "_nudge_timer"):
+            self._nudge_timer.stop()
         if scene is not None:
             self.selected_ids = [lid for lid in self.selected_ids if scene.layer(lid) is not None]
             if self.selected_id not in self.selected_ids:
@@ -902,10 +908,11 @@ class PreviewWidget(QWidget):
             self.edit_finished.emit(drag["layer"], False)
             return
         layers = []
-        if drag["mode"] == "move":
-            layers = [self.scene.layer(lid) for lid, _ in drag["group"]]
-        elif self.scene is not None:
-            layers = [self.scene.layer(drag["layer"])]
+        if self.scene is not None:
+            if drag["mode"] == "move":
+                layers = [self.scene.layer(lid) for lid, _ in drag["group"]]
+            else:
+                layers = [self.scene.layer(drag["layer"])]
         from .. import widgets
 
         procedural_widgets = ("lower_third", "clock", "timer", "ticker") + widgets.NATIVE_WIDGET_KINDS

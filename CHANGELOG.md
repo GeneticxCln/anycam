@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.11.1 - 2026-12-03
+
+- **Camera Crash Recovery & Scene Resilience Overhaul:**
+  - Fixed `attach_capture()` crashing with `AttributeError: 'SourceChain' object has no attribute 'framing'` on camera reconnect, added `Framing.set_source_size()` + `set_layer_crop()` to recompute `videocrop` and framing margins when camera resolution changes, and cleaned up placeholder chain hooks on reattach.
+  - Made `SourcePool._canonical_camera()` retain a stable channel across USB disconnects and `/dev/videoN` re-enumeration so `intervideosink` and `intervideosrc` never desync after a UVC crash; evicted failed unreferenced entries immediately and hid unreferenced errors from quarantining healthy cameras; disabled `sync`/`qos` on live camera `intervideosink` and fixed signal/drain-sink leaks on reconnect.
+  - Fixed the 16 ms `_camera_watch` timer-reset deadlock when Studio preview shares a pool entry, handled fatal main-canvas `report.error` via clean rebuilds, preserved incoming scene visibility during `switch_scene()` rollback, resolved default `source == ""` camera recovery + `/dev/videoN` V4L2 rescan + hidden-layer skip + backoff reset, and fixed `reset_wedged_camera_usb()` to use `privileged.run_as_root()`.
+- **Full-Project Stability, AI Worker, Audio & UI Fixes:**
+  - Fixed slim AI worker isolation (`FaceTrack._find()`, `PersonMask._work()`, portrait RVM shared-memory sizing, `notify_runtime_settings()` forwarding, and zero-size frame protection) plus `ProcessorRunner` dynamic caps sync and safe teardown.
+  - Fixed microphone `TransientSpectralDenoiser` NaN/Inf recovery + probe exception guard, 4 s `engine.stop()` EOS hangs (echo probe & silent virtual mic), `reconfigure_mic()` AEC preservation & pause guard, streaming-thread `detach_vmic()` teardown, `attach_recorder()` A/V epoch race & resolution-change detection, RTMP locking/safe tee unlink/downscaled auto-bitrate, `_abort_build()` `qml6glsink` detach, and extra virtual camera sync.
+  - Fixed duplicate `ManyCamWindow._tick()`, unmounted `recordings_dir()` startup crash, Virtual Speaker checklist `QListWidgetItem` use-after-free, RTMP keyring `stream_key` preservation when editing `server_url`, Web Source cross-thread Qt teardown / profile-before-page UAF / PTS stamping, `PhoneReceiver` bus-error close & probe cleanup, `FilterSlot` link-before-sync & watchdog locking, user `.cube` LUT visibility, `BassShockwave`/`StageFog`/`NeonStageFrame`/`Ticker`/widget/overlay/model/music-library edge-case crashes and leaks.
+
 ## 1.11.0 - 2026-12-03
 
 - **Opt-In Virtual Speaker (`VirtualSpeakerBus`) & Per-App Stream Audio Router:**

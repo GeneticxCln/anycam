@@ -709,7 +709,10 @@ class ManyCamWindow(AnyCamWindow):
             self._refresh_studio_chrome()
 
     def _set_canvas_edit_mode(self, mode: str) -> None:
-        self.preview.set_edit_mode(mode)
+        if hasattr(self, "_set_edit_mode"):
+            self._set_edit_mode(mode)
+        else:
+            self.preview.set_edit_mode(mode)
         if hasattr(self, "tool_select_btn"):
             self.tool_select_btn.setChecked(mode == "move")
         if hasattr(self, "tool_crop_btn"):
@@ -746,6 +749,7 @@ class ManyCamWindow(AnyCamWindow):
             if self.rail_draw_btn.isChecked() != checked:
                 self.rail_draw_btn.setChecked(checked)
                 self._refresh_studio_chrome()
+        self._position_stage_slots()
 
     # ---------------------------------------------------- bottom audio dock
     def _build_audio_mixer_dock(self) -> QVBoxLayout:
@@ -1320,6 +1324,11 @@ class ManyCamWindow(AnyCamWindow):
         self._fix_timer.start()
 
     def _fix_poll(self) -> None:
+        if getattr(self, "_closing", False) or getattr(self, "_torn_down", False):
+            self._fix_timer.stop()
+            return
+        if getattr(self, "_ui_blocked", 0):
+            return
         if self._fix_thread is not None and self._fix_thread.is_alive():
             return
         self._fix_timer.stop()
@@ -1801,10 +1810,6 @@ class ManyCamWindow(AnyCamWindow):
                 and event.type() == QEvent.Type.Resize:
             self._position_stage_slots()
         return super().eventFilter(watched, event)
-
-    def _tick(self) -> None:
-        super()._tick()
-        self._position_stage_slots()
 
     # ---------------------------------------------------------------- format
     def _format_changed(self, _index: int = 0) -> None:

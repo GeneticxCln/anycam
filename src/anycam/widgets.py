@@ -385,6 +385,7 @@ class _AudioReactiveState:
     AUDIO_STALE_S = 0.65
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._channels: dict[str, tuple[float, float, float]] = {}
         self._smooth_energy: float = 0.0
         self._avg_energy: float = 0.12
@@ -393,7 +394,8 @@ class _AudioReactiveState:
 
     def push_level(self, channel: str, peak_db: float, rms_db: float) -> None:
         ch = (channel or "master").strip().lower()
-        self._channels[ch] = (float(peak_db), float(rms_db), time.monotonic())
+        with self._lock:
+            self._channels[ch] = (float(peak_db), float(rms_db), time.monotonic())
 
     @staticmethod
     def _db_to_energy(db: float) -> float:
@@ -412,8 +414,10 @@ class _AudioReactiveState:
         live_energy = -1.0
         if mode != "demo":
             candidates = ("media", "master", "mic", "desktop") if mode == "auto" else (mode,)
+            with self._lock:
+                snapshot = dict(self._channels)
             for ch in candidates:
-                entry = self._channels.get(ch)
+                entry = snapshot.get(ch)
                 if entry is None:
                     continue
                 peak_db, rms_db, when = entry
@@ -729,7 +733,11 @@ class SocialCallout:
         shape = _norm_shape(data.get("shape"), "rounded")
         accent = str(data.get("accent") or "#FE2C55").strip()
         bg_opacity = data.get("bg_opacity")
-        self._interval = max(1.5, min(60.0, float(data.get("interval_s", 5.0) or 5.0)))
+        try:
+            iv = float(data.get("interval_s", 5.0) or 5.0)
+            self._interval = max(1.5, min(60.0, iv if math.isfinite(iv) else 5.0))
+        except (TypeError, ValueError):
+            self._interval = 5.0
         self._cards = [
             self._render_card(pid, handle, prefix, shape, accent, bg_opacity)
             for pid, handle in handles
@@ -787,11 +795,13 @@ class GoalBar:
     def _apply_data(self, data: dict[str, Any]) -> None:
         self._title = str(data.get("title") or "Follower Goal").strip()
         try:
-            self._current = max(0.0, float(data.get("current", 45)))
+            cur = float(data.get("current", 45))
+            self._current = max(0.0, cur) if math.isfinite(cur) else 0.0
         except (TypeError, ValueError):
             self._current = 0.0
         try:
-            self._target = max(1.0, float(data.get("target", 100)))
+            tgt = float(data.get("target", 100))
+            self._target = max(1.0, tgt) if math.isfinite(tgt) else 100.0
         except (TypeError, ValueError):
             self._target = 100.0
         self._unit = str(data.get("unit") or "").strip()[:12]
@@ -829,7 +839,7 @@ class GoalBar:
             acc = overlay.parse_color(self._accent, (34, 197, 94, 255))
             pulse = 0.5 + 0.5 * math.sin(pulse_step * math.pi / 6.0) if ratio >= 1.0 else 0.0
             pad_l, pad_r = _draw_widget_card(draw, w, h, self._shape, bg, acc, pulse=pulse)
-            pad_x = max(pad_l, pad_r, int(w * 0.035))
+            pad_x = min(max(2, w // 2 - 4), max(pad_l, pad_r, int(w * 0.035)))
 
             pct = int(round(ratio * 100))
             unit = f" {self._unit}" if self._unit else ""
@@ -897,9 +907,15 @@ class CounterWidget:
         w, h = self.width, self.height
         mode = str(data.get("mode") or "single").strip().lower()
         label_a = str(data.get("label_a") or "Wins").strip()
-        val_a = int(data.get("value_a", 0) or 0)
+        try:
+            val_a = int(data.get("value_a", 0) or 0)
+        except (TypeError, ValueError):
+            val_a = 0
         label_b = str(data.get("label_b") or "Losses").strip()
-        val_b = int(data.get("value_b", 0) or 0)
+        try:
+            val_b = int(data.get("value_b", 0) or 0)
+        except (TypeError, ValueError):
+            val_b = 0
         acc_a = overlay.parse_color(str(data.get("accent_a") or "#38bdf8"), (56, 189, 248, 255))
         acc_b = overlay.parse_color(str(data.get("accent_b") or "#f43f5e"), (244, 63, 94, 255))
         shape = _norm_shape(data.get("shape"), "rounded")
@@ -1935,7 +1951,8 @@ class EventCountdownWidget:
                 self._origin = self._last_t - self._paused_at
             else:
                 self._paused = True
-                self._paused_at = max(0.0, self._last_t - (self._origin or self._last_t))
+                origin = self._last_t if self._origin is None else self._origin
+                self._paused_at = max(0.0, self._last_t - origin)
             return self._paused
 
     def add_seconds(self, delta: float) -> None:

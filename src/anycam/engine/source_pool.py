@@ -108,6 +108,9 @@ class Entry:
     # Pad probes on this pipeline; their closures hold the entry, so they are
     # removed at teardown or the dead pipeline is never freed.
     probes: list = field(default_factory=list)
+    # GObject signal handlers (object, handler_id) disconnected at teardown so
+    # their closures (which capture the pipeline) never keep it alive.
+    handlers: list = field(default_factory=list)
     # Reconnect state of a network stream (see SourcePool.poll_errors).
     failures: int = 0
     restarts: int = 0
@@ -128,6 +131,12 @@ class Entry:
                 except Exception:  # noqa: BLE001
                     pass
             self.probes.clear()
+            for obj, handler_id in self.handlers:
+                try:
+                    obj.disconnect(handler_id)
+                except Exception:  # noqa: BLE001
+                    pass
+            self.handlers.clear()
             if self.spec.kind == "screen" and self.spec.fd >= 0 and not self._fd_closed:
                 self._fd_closed = True
                 try:
@@ -190,13 +199,29 @@ def _capped_video_size(native: tuple[int, int] | None, max_w: int, max_h: int) -
 
 
 def _drain_pad(pipeline: Gst.Pipeline, pad: Gst.Pad) -> None:
-    """Link an unused decodebin pad (subtitles, secondary audio, cover art) to fakesink."""
-    sink = Gst.ElementFactory.make("fakesink", None)
+    """Link an unused decodebin pad (subtitles, secondary audio, cover art) to fakesink.
+
+    A network reconnect re-creates decodebin's pads; reuse an idle drain sink
+    from an earlier connection instead of piling up a new fakesink each time.
+    """
+    sink = None
+    iterator = pipeline.iterate_elements()
+    while True:
+        ok, element = iterator.next()
+        if ok != Gst.IteratorResult.OK:
+            break
+        if element.get_name().startswith("anycam_drain_"):
+            spad = element.get_static_pad("sink")
+            if spad is not None and not spad.is_linked():
+                sink = element
+                break
     if sink is None:
-        return
-    sink.set_property("sync", False)
-    sink.set_property("async", False)
-    pipeline.add(sink)
+        sink = Gst.ElementFactory.make("fakesink", f"anycam_drain_{id(pad):x}")
+        if sink is None:
+            return
+        sink.set_property("sync", False)
+        sink.set_property("async", False)
+        pipeline.add(sink)
     sink.sync_state_with_parent()
     sink_pad = sink.get_static_pad("sink")
     if sink_pad is not None:
@@ -293,6 +318,7 @@ class SourcePool:
         # layer keeps its intervideosrc alive and reconnects to the same
         # channel when it is shown again.
         self._channels: dict[CaptureSpec, str] = {}
+        self._camera_aliases: dict[str, str] = {}
         self._started = False
         self._lock = threading.RLock()
         self._sweep_timer: threading.Timer | None = None
@@ -336,17 +362,33 @@ class SourcePool:
         if next_delay is not None:
             self._schedule_sweep(max(0.1, next_delay + 0.05))
 
-    @staticmethod
-    def _canonical_camera(source: str) -> str:
-        """Canonicalize a camera node path so /dev/video0 and /dev/v4l/by-id/... share one entry."""
+    def _canonical_camera(self, source: str) -> str:
+        """Stable key for a camera across /dev/v4l/by-id aliases and USB re-enumeration."""
         if not source:
             return source
+        real = ""
         try:
             if os.path.exists(source):
-                return os.path.realpath(source)
+                real = os.path.realpath(source)
         except OSError:
-            pass
-        return source
+            real = ""
+        with self._lock:
+            existing = self._camera_aliases.get(source)
+            if existing is not None:
+                if real:
+                    self._camera_aliases[real] = existing
+                return existing
+            if real:
+                existing = self._camera_aliases.get(real)
+                if existing is not None:
+                    self._camera_aliases[source] = existing
+                    return existing
+            # Prefer a stable /dev/v4l/by-id or by-path symlink over a volatile /dev/videoN
+            canonical = source if source.startswith("/dev/v4l/") else (real or source)
+            self._camera_aliases[source] = canonical
+            if real:
+                self._camera_aliases[real] = canonical
+            return canonical
 
     # ------------------------------------------------------------------ public
     def _resolve(self, spec: CaptureSpec, *, claim: bool = False,
@@ -411,18 +453,27 @@ class SourcePool:
             old.teardown()
         if result is not None:
             return result
+        to_teardown2: list[Entry] = []
         with self._lock:
-            spec = self._resolve(spec, claim=True)
+            spec = self._resolve(spec, claim=True, teardown_out=to_teardown2)
             entry = self._entries.get(spec)
+            if entry is not None and entry.error and entry.refs == 0:
+                to_teardown2.append(entry)
+                del self._entries[spec]
+                entry = None
             if entry is None:
                 entry = self._build(spec)
                 self._entries[spec] = entry
                 if self._started:
-                    entry.pipeline.set_state(Gst.State.PLAYING)
+                    res = entry.pipeline.set_state(Gst.State.PLAYING)
+                    if res == Gst.StateChangeReturn.FAILURE and not entry.error:
+                        entry.error = f"could not start {spec.kind} capture"
             entry.idle_since = 0.0
             entry.retained = False
             entry.refs += 1
-            return entry
+        for old in to_teardown2:
+            old.teardown()
+        return entry
 
     def pin(self, spec: CaptureSpec) -> None:
         """Keep a capture alive when its last visible layer is removed.
@@ -501,6 +552,10 @@ class SourcePool:
         with self._lock:
             for spec, entry in list(self._entries.items()):
                 if entry.refs > 0:
+                    continue
+                if entry.error:
+                    del self._entries[spec]
+                    expired.append((entry, f"failed {entry.spec.kind} capture released ({entry.channel})"))
                     continue
                 if entry.retained:
                     if (entry.spec.kind == "screen" or not entry.retained_since
@@ -691,7 +746,7 @@ class SourcePool:
     def errors(self) -> dict[str, str]:
         with self._lock:
             entries = list(self._entries.values())
-        return {entry.channel: entry.error for entry in entries if entry.error}
+        return {entry.channel: entry.error for entry in entries if entry.error and entry.refs > 0}
 
     # ------------------------------------------------- live video transport
     def set_entry_loop(self, spec: CaptureSpec, loop: bool) -> bool:
@@ -775,9 +830,9 @@ class SourcePool:
             return 0.0, 0.0
         ok_p, pos = entry.pipeline.query_position(Gst.Format.TIME)
         ok_d, dur = entry.pipeline.query_duration(Gst.Format.TIME)
-        if ok_p and pos >= 0:
+        if ok_p and pos >= 0 and pos != Gst.CLOCK_TIME_NONE:
             entry.last_pos_s = pos / float(Gst.SECOND)
-        if ok_d and dur > 0:
+        if ok_d and dur > 0 and dur != Gst.CLOCK_TIME_NONE:
             entry.last_dur_s = dur / float(Gst.SECOND)
         return entry.last_pos_s, entry.last_dur_s
 
@@ -800,13 +855,13 @@ class SourcePool:
         channel = self.channel_for(spec)
         built = self._elements(spec)
         sink = make("intervideosink", f"{channel}-sink", channel=channel)
-        if spec.kind == "screen":
-            # A capture pipeline is a producer for the canvas, not a renderer.
-            # With the default sync=true the sink waits for the PipeWire clock
-            # that pipewiresrc provides; when the screencast has no damage that
-            # clock stands still, the sink holds its buffer, PipeWire runs out
-            # of buffers and the screen layer goes black.
+        if spec.kind in ("screen", "camera"):
+            # A live capture pipeline is a producer for the canvas, not a
+            # renderer.  sync=False avoids holding PipeWire buffers on static
+            # screencasts and prevents >20 ms USB/MJPEG jitter from dropping
+            # live camera frames via GstBaseSink max-lateness/QoS.
             sink.set_property("sync", False)
+            sink.set_property("qos", False)
         built.elements.append(sink)
         pipeline = Gst.Pipeline.new(channel)
         for element in built.elements:
@@ -820,12 +875,16 @@ class SourcePool:
                 audio_head = self._add_audio_branch(
                     pipeline, audio_channel(channel),
                     sync=spec.kind in ("video", "file"))
-            built.dynamic_from.connect(
+            pad_added_id = built.dynamic_from.connect(
                 "pad-added", _on_decode_pad_added,
                 pipeline, built.elements[index + 1], audio_head)
+        else:
+            pad_added_id = None
         entry = Entry(spec=spec, channel=channel, pipeline=pipeline,
                       source_size=built.size, camera_mode=built.camera_mode,
                       probe_error=built.probe_error)
+        if pad_added_id is not None:
+            entry.handlers.append((built.dynamic_from, pad_added_id))
         sink_pad = sink.get_static_pad("sink")
         if sink_pad is not None:
             def on_buffer(_pad, _info, entry=entry):

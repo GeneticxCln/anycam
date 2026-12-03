@@ -571,25 +571,31 @@ class SceneMixin:
         removed = next((s for s in self.project.scenes if s.id == scene_id), None)
         if removed is None:
             return
+        was_active = scene_id == self.project.active_scene
         self.project.scenes = [s for s in self.project.scenes if s.id != scene_id]
         if self.project.active_scene not in [s.id for s in self.project.scenes]:
             self.project.active_scene = self.project.scenes[0].id
-        self._forget_lost_cameras()
-        self._sync_layout_combo()
-        if hasattr(self, "_sync_layout_controls"):
-            self._sync_layout_controls()
-        self._clear_history()
+        if was_active:
+            self._forget_lost_cameras()
+            self._sync_layout_combo()
+            if hasattr(self, "_sync_layout_controls"):
+                self._sync_layout_controls()
+            self._clear_history()
         self._refresh_scenes()
         self._refresh_scene_list()
-        self._refresh_layers()
-        self._load_playlist_state()
+        if was_active:
+            self._refresh_layers()
+            self._load_playlist_state()
         self._mark_dirty()
-        if any(layer.kind == "screen" for layer in removed.layers):
-            # A removed share must end with its graph, not stay detached.
+        if was_active:
+            if any(layer.kind == "screen" for layer in removed.layers):
+                # A removed share must end with its graph, not stay detached.
+                if self.engine is not None:
+                    self.restart_engine()
+            else:
+                self._show_scene_live()
             if self.engine is not None:
-                self.restart_engine()
-        else:
-            self._show_scene_live()
+                self.engine.set_blur_regions(self.scene.blur_regions)
         # The deleted scene's screen shares: end their portal captures once
         # the canvas no longer uses them (they used to run until exit).
         # _close_screen_session keeps a session another layer still shares.

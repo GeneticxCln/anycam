@@ -104,12 +104,17 @@ class TransientSpectralDenoiser:
         n_in = len(samples)
         if n_in == 0 or self.strength <= 1e-4:
             return samples
-        self._in_buf = np.concatenate((self._in_buf, samples.astype(np.float32, copy=False)))
+        clean_in = np.nan_to_num(
+            samples.astype(np.float32, copy=False), nan=0.0, posinf=0.0, neginf=0.0,
+        )
+        self._in_buf = np.concatenate((self._in_buf, clean_in))
         produced: list[np.ndarray] = []
         while len(self._in_buf) >= self.frame_size:
             frame = self._in_buf[: self.frame_size]
             self._in_buf = self._in_buf[self.hop :]
             out_frame = self._process_frame(frame)
+            if not np.all(np.isfinite(out_frame)):
+                out_frame = np.zeros(self.frame_size, dtype=np.float32)
             chunk = self._overlap + out_frame[: self.hop]
             self._overlap = out_frame[self.hop :].copy()
             produced.append(chunk)
@@ -118,12 +123,12 @@ class TransientSpectralDenoiser:
         if len(self._out_buf) >= n_in:
             result = self._out_buf[:n_in]
             self._out_buf = self._out_buf[n_in:]
-            return np.clip(result, -1.0, 1.0)
+            return np.clip(np.nan_to_num(result, nan=0.0, posinf=1.0, neginf=-1.0), -1.0, 1.0)
         # Initial priming hop (< 10 ms): pad smoothly with zeros on the very first buffer.
         pad = np.zeros(n_in - len(self._out_buf), dtype=np.float32)
         result = np.concatenate((pad, self._out_buf))
         self._out_buf = np.zeros(0, dtype=np.float32)
-        return np.clip(result, -1.0, 1.0)
+        return np.clip(np.nan_to_num(result, nan=0.0, posinf=1.0, neginf=-1.0), -1.0, 1.0)
 
 
 def denoise_elements(prefix: str = "mic_transient", strength: float = 0.75) -> list[Gst.Element]:
@@ -138,29 +143,32 @@ def denoise_elements(prefix: str = "mic_transient", strength: float = 0.75) -> l
     denoiser = TransientSpectralDenoiser(sample_rate=48000, strength=strength)
 
     def on_buffer(_pad, info):
-        buf = info.get_buffer()
-        if buf is None:
-            return Gst.PadProbeReturn.OK
-        ok, mapped = buf.map(Gst.MapFlags.READ)
-        if not ok:
-            return Gst.PadProbeReturn.OK
         try:
-            n_samples = len(mapped.data) // 4
-            if n_samples <= 0:
+            buf = info.get_buffer()
+            if buf is None:
                 return Gst.PadProbeReturn.OK
-            arr = np.frombuffer(mapped.data, dtype=np.float32, count=n_samples).copy()
-        finally:
-            buf.unmap(mapped)
-        cleaned = denoiser.process_chunk(arr)
-        payload = cleaned.tobytes()
-        if buf.mini_object.is_writable() and buf.is_all_memory_writable():
-            buf.fill(0, payload)
-        else:
-            setter = getattr(info, "set_buffer", None)
-            if setter is not None:
-                out = buf.copy_deep()
-                out.fill(0, payload)
-                setter(out)
+            ok, mapped = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                return Gst.PadProbeReturn.OK
+            try:
+                n_samples = len(mapped.data) // 4
+                if n_samples <= 0:
+                    return Gst.PadProbeReturn.OK
+                arr = np.frombuffer(mapped.data, dtype=np.float32, count=n_samples).copy()
+            finally:
+                buf.unmap(mapped)
+            cleaned = denoiser.process_chunk(arr)
+            payload = cleaned.tobytes()
+            if buf.mini_object.is_writable() and buf.is_all_memory_writable():
+                buf.fill(0, payload)
+            else:
+                setter = getattr(info, "set_buffer", None)
+                if setter is not None:
+                    out = buf.copy_deep()
+                    out.fill(0, payload)
+                    setter(out)
+        except Exception:  # noqa: BLE001 - never escape into GStreamer C probe
+            pass
         return Gst.PadProbeReturn.OK
 
     src_pad = stage.get_static_pad("src")

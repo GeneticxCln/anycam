@@ -1006,6 +1006,7 @@ class StageFog:
         w, h = self.width, self.height
         energy, punch, _live = self._audio.energy_and_beat(t)
         canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        cd = ImageDraw.Draw(canvas, "RGBA")
         colors = ((56, 224, 255), (232, 121, 249), (129, 140, 248), (45, 212, 191))
         for p_idx in range(22):
             side = -1.0 if p_idx % 2 == 0 else 1.0
@@ -1019,13 +1020,10 @@ class StageFog:
             alpha = int(78 * fade * (0.65 + 0.55 * energy))
             if alpha <= 2:
                 continue
-            puff = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-            pd = ImageDraw.Draw(puff)
-            pd.ellipse([px - rad * 1.35, py - rad * 0.85, px + rad * 1.35, py + rad * 0.85],
+            cd.ellipse([px - rad * 1.35, py - rad * 0.85, px + rad * 1.35, py + rad * 0.85],
                        fill=(col[0], col[1], col[2], alpha))
-            pd.ellipse([px - rad * 0.75, py - rad * 0.5, px + rad * 0.75, py + rad * 0.5],
+            cd.ellipse([px - rad * 0.75, py - rad * 0.5, px + rad * 0.75, py + rad * 0.5],
                        fill=(235, 245, 255, int(alpha * 0.55)))
-            canvas.alpha_composite(puff)
         canvas = canvas.filter(ImageFilter.GaussianBlur(max(2.0, h * 0.025)))
         return np.asarray(canvas, dtype=np.uint8)
 
@@ -1059,8 +1057,10 @@ class BassShockwave:
             lw = max(2, int(h * (0.008 + 0.014 * punch) * (1.0 - phase * 0.45)))
             draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad],
                          outline=(col[0], col[1], col[2], alpha), width=lw)
-            draw.ellipse([cx - rad + lw, cy - rad + lw, cx + rad - lw, cy + rad - lw],
-                         outline=(255, 255, 255, int(alpha * 0.45)), width=max(1, lw // 2))
+            inner_r = rad - lw
+            if inner_r > 2.0:
+                draw.ellipse([cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r],
+                             outline=(255, 255, 255, int(alpha * 0.45)), width=max(1, lw // 2))
         # Subtle beat-reactive neon edge flash frame
         edge_a = int(95 * (0.25 + 0.75 * punch) * (0.5 + 0.5 * energy))
         if edge_a > 6:
@@ -1089,6 +1089,8 @@ class NeonStageFrame:
         bw = max(3, int(min(w, h) * (0.010 + 0.006 * punch)))
         n_seg = 48
         perim = 2.0 * ((w - 2 * pad) + (h - 2 * pad))
+        if perim <= 1.0:
+            return np.asarray(canvas, dtype=np.uint8)
 
         def _pt(dist: float) -> tuple[float, float]:
             d = dist % perim

@@ -36,7 +36,8 @@ class RecordTapMixin:
         """Instantiate the selected encoder without leaking codec details."""
         bitrate = plan.bitrate
         if purpose == "rtmp":
-            bitrate = encoder_bitrate(plan.codec, self.canvas_w, self.canvas_h)
+            rtmp_w, rtmp_h, _rtmp_fps = self._output_format("rtmp")
+            bitrate = encoder_bitrate(plan.codec, rtmp_w, rtmp_h)
         chosen = int(getattr(self.project.output,
                              "stream_bitrate_kbps" if purpose == "rtmp" else "record_bitrate_kbps", 0))
         if chosen > 0:
@@ -165,6 +166,7 @@ class RecordTapMixin:
             count_branch=True)
         self._recorder_valve = valve
         self._record_encoder = enc
+        self._record_tap_format = self._output_format("record")
 
         tee = self._audio_tee()
         if tee is not None:
@@ -191,13 +193,19 @@ class RecordTapMixin:
                     and getattr(recorder, "codec", None)
                     and recorder.codec != self._record_plan.codec):
                 return False
+            tap_fmt = getattr(self, "_record_tap_format", None)
+            if tap_fmt is not None and tap_fmt != self._output_format("record"):
+                return False
             if (getattr(recorder, "has_audio", False)
                     and self.pipeline.get_by_name("record_audio_sink") is None
                     and self._audio_tee() is None):
                 return False
-        self.recorder = recorder
+        # Begin the recorder epoch BEFORE exposing self.recorder so the unvalved
+        # record_audio_sink streaming thread cannot push a pre-epoch audio sample.
         self.record_path = str(recorder.path)
-        self._bind_recorder()
+        if getattr(recorder, "begin_epoch", None) is not None and self.pipeline is not None:
+            recorder.begin_epoch(self.pipeline)
+        self.recorder = recorder
         if self._recorder_valve is None:
             self._build_recorder_tap()
         else:

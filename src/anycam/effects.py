@@ -327,7 +327,10 @@ def filter_available(key: str) -> bool:
 
 def available_filters(category: str = "") -> list[FilterSpec]:
     """The filters that can run here, in display order."""
-    return [spec for spec in (*_FILTER_LIST, *_PROCESSOR_LIST, *_MASK_LIST, *_PACK_SPECS.values())
+    with _FILTERS_LOCK:
+        specs = (*_FILTER_LIST, *_PROCESSOR_LIST, *_MASK_LIST,
+                 *_LUT_SPECS.values(), *_PACK_SPECS.values())
+    return [spec for spec in specs
             if (not category or spec.category == category)
             and filter_available(spec.key)]
 
@@ -624,6 +627,8 @@ class FilterSlot:
                 # captured earlier, so a topology change cannot leave this
                 # relinking against pads that are no longer connected.
                 upstream, downstream = sink.get_peer(), src.get_peer()
+                if upstream is None or downstream is None:
+                    return False
                 # Stop the old bin first.  A processor's appsrc has its own task
                 # and kept pushing into the unlinked pad, which posted a
                 # "not-linked" error that tore the whole canvas down.
@@ -632,11 +637,14 @@ class FilterSlot:
                 src.unlink(downstream)
                 parent.remove(old)
                 parent.add(new)
-                new.sync_state_with_parent()
+                # Link BEFORE syncing state so a ProcessorRunner appsrc cannot
+                # emit into an unlinked src pad and post a fatal not-linked error.
                 ok = (upstream.link(new.get_static_pad("sink"))
                       == Gst.PadLinkReturn.OK
                       and new.get_static_pad("src").link(downstream)
                       == Gst.PadLinkReturn.OK)
+                if ok:
+                    new.sync_state_with_parent()
             except Exception as exc:  # noqa: BLE001 - restore below
                 print(f"[filter] swap to {key} failed: {exc!r}", file=sys.stderr, flush=True)
             finally:
@@ -682,6 +690,7 @@ class FilterSlot:
             return "done" if ok else "failed"
 
         claim = threading.Lock()
+        probe_lock = threading.Lock()
         done = [False]
         probe = {"pad": sink.get_peer(), "id": 0, "idle_id": 0}
 
@@ -693,17 +702,21 @@ class FilterSlot:
                 return True
 
         def clear_probes() -> None:
-            pad = probe["pad"]
+            with probe_lock:
+                pad = probe["pad"]
+                pids = []
+                for field in ("id", "idle_id"):
+                    pid = probe[field]
+                    if pid:
+                        probe[field] = 0
+                        pids.append(pid)
             if pad is None:
                 return
-            for field in ("id", "idle_id"):
-                pid = probe[field]
-                if pid:
-                    probe[field] = 0
-                    try:
-                        pad.remove_probe(pid)
-                    except Exception:  # noqa: BLE001 - the old pad may be gone
-                        pass
+            for pid in pids:
+                try:
+                    pad.remove_probe(pid)
+                except Exception:  # noqa: BLE001 - the old pad may be gone
+                    pass
 
         def cancel_swap() -> None:
             if once():
@@ -720,9 +733,21 @@ class FilterSlot:
             return Gst.PadProbeReturn.REMOVE
 
         def arm(pad) -> None:
-            probe["pad"] = pad
-            probe["idle_id"] = 0
-            probe["id"] = pad.add_probe(Gst.PadProbeType.BLOCK_DOWNSTREAM, on_block) or 0
+            if pad is None:
+                return
+            with probe_lock:
+                probe["pad"] = pad
+                probe["idle_id"] = 0
+            pid = pad.add_probe(Gst.PadProbeType.BLOCK_DOWNSTREAM, on_block) or 0
+            with probe_lock:
+                if done[0]:
+                    if pid:
+                        try:
+                            pad.remove_probe(pid)
+                        except Exception:  # noqa: BLE001
+                            pass
+                elif probe["pad"] is pad:
+                    probe["id"] = pid
 
         def schedule_watchdog() -> None:
             with self._lock:
@@ -743,7 +768,9 @@ class FilterSlot:
                 cancel_swap()
                 return
             current = sink.get_peer()
-            if current is not None and current is not probe["pad"]:
+            with probe_lock:
+                cur_pad = probe["pad"]
+            if current is not None and current is not cur_pad:
                 clear_probes()
                 arm(current)
                 if done[0]:
@@ -756,13 +783,25 @@ class FilterSlot:
                         new_runner.stop()
                     self._finish()      # unblock later requests; nothing changed
                 return
-            if age >= SWAP_IDLE_AFTER_S and not probe["idle_id"] and probe["pad"] is not None:
+            with probe_lock:
+                cur_pad = probe["pad"]
+                need_idle = age >= SWAP_IDLE_AFTER_S and not probe["idle_id"] and cur_pad is not None
+            if need_idle:
                 # No buffer came through: relink when the pad is idle instead.
                 try:
-                    probe["idle_id"] = probe["pad"].add_probe(
+                    idle_id = cur_pad.add_probe(
                         Gst.PadProbeType.IDLE, on_block) or 0
                 except Exception:  # noqa: BLE001 - keep waiting for a buffer
-                    probe["idle_id"] = 0
+                    idle_id = 0
+                with probe_lock:
+                    if done[0]:
+                        if idle_id:
+                            try:
+                                cur_pad.remove_probe(idle_id)
+                            except Exception:  # noqa: BLE001
+                                pass
+                    elif probe["pad"] is cur_pad:
+                        probe["idle_id"] = idle_id
                 if done[0]:
                     return
             schedule_watchdog()

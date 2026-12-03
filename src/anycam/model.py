@@ -221,7 +221,11 @@ class EditorConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "EditorConfig":
-        return _coerce_fields(cls, data)
+        editor = _coerce_fields(cls, data)
+        editor.snap_px = geometry.clamp(
+            editor.snap_px if _finite(editor.snap_px) else 6.0, 0.0, 48.0,
+        )
+        return editor
 
 
 @dataclass
@@ -330,9 +334,21 @@ class Layer:
                     _coerce(data[item.name], getattr(layer, item.name)))
         if layer.kind == "network" and isinstance(layer.source, str):
             layer.source = credentials.reveal(layer.source)
-        layer.box = _quad(data.get("box"), layer.box)
-        crop = _quad(data.get("crop"), layer.crop)
-        layer.crop = tuple(geometry.clamp(v, 0.0, 0.99) for v in crop)  # type: ignore[assignment]
+        bx, by, bw, bh = _quad(data.get("box"), layer.box)
+        layer.box = (
+            geometry.clamp(bx, -2.0, 2.0),
+            geometry.clamp(by, -2.0, 2.0),
+            geometry.clamp(bw, 0.01, 4.0),
+            geometry.clamp(bh, 0.01, 4.0),
+        )
+        cl, ct, cr, cb = (geometry.clamp(v, 0.0, 0.99) for v in _quad(data.get("crop"), layer.crop))
+        if cl + cr >= 0.99:
+            scale = 0.98 / (cl + cr)
+            cl, cr = cl * scale, cr * scale
+        if ct + cb >= 0.99:
+            scale = 0.98 / (ct + cb)
+            ct, cb = ct * scale, cb * scale
+        layer.crop = (cl, ct, cr, cb)
         layer.alpha = geometry.clamp(layer.alpha, 0.0, 1.0)
         layer.volume = geometry.clamp(layer.volume, 0.0, 4.0)
         layer.font_size = geometry.clamp(layer.font_size, 0.005, 1.0)
@@ -344,7 +360,17 @@ class Layer:
         layer.text_align = layer.text_align if layer.text_align in ("left", "center", "right") else "center"
         layer.stroke_width = max(0, min(16, int(layer.stroke_width)))
         raw_wd = data.get("widget_data")
-        layer.widget_data = dict(raw_wd) if isinstance(raw_wd, dict) else {}
+        if isinstance(raw_wd, dict):
+            cleaned_wd: dict[str, Any] = {}
+            for k, v in raw_wd.items():
+                if not isinstance(k, str):
+                    continue
+                if isinstance(v, float) and not _finite(v):
+                    continue
+                cleaned_wd[k] = v
+            layer.widget_data = cleaned_wd
+        else:
+            layer.widget_data = {}
         layer.camera_width = max(0, min(16384, int(layer.camera_width)))
         layer.camera_height = max(0, min(16384, int(layer.camera_height)))
         layer.camera_fps = max(0, min(MAX_FPS, int(layer.camera_fps)))

@@ -39,16 +39,19 @@ class Ticker:
         self._lock = threading.Lock()
         self._speed_fraction = speed
         self.width, self.height = max(8, int(width)), max(8, int(height))
-        text = (text or "").strip() or "AnyCam"
+        text = ((text or "").strip() or "AnyCam")[:512]
         font = _font(self.height * 0.56)
         probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
         item = f"{text}      \u2022      "
         left, top, right, bottom = _text_size(probe, item, font)
         # Advance width, not ink width: the trailing spaces are the gap between
         # repeats and the ink box leaves them out.
-        self._period = max(1, math.ceil(probe.textlength(item, font=font)))
-        # Enough repeats that the strip always covers the bar while it scrolls.
-        repeats = max(2, math.ceil(self.width / self._period) + 1)
+        self._period = max(1, min(16384, math.ceil(probe.textlength(item, font=font))))
+        # Enough repeats that the strip always covers the bar while it scrolls,
+        # capped so a giant strip can never trigger multi-GB RGBA allocations.
+        max_strip_w = max(self.width * 2, 32768)
+        repeats = max(2, min(math.ceil(self.width / self._period) + 1,
+                             max(2, max_strip_w // self._period)))
         self._strip = Image.new("RGBA", (self._period * repeats, self.height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(self._strip)
         colour = overlay.parse_color(color)
@@ -385,7 +388,14 @@ class GifPlayer:
                 elif picture.size != first_size:
                     picture = picture.resize(first_size, Image.LANCZOS)
                 arrays.append(np.asarray(picture, dtype=np.uint8))
-                durations.append(max(0.02, float(frame.info.get("duration", 100)) / 1000.0))
+                raw_dur = frame.info.get("duration", 100)
+                try:
+                    dur_ms = float(raw_dur) if raw_dur is not None else 100.0
+                except (TypeError, ValueError):
+                    dur_ms = 100.0
+                if not math.isfinite(dur_ms):
+                    dur_ms = 100.0
+                durations.append(max(0.02, dur_ms / 1000.0))
         if not arrays or first_size is None:
             raise ValueError(f"no frames in {path}")
         self.size = first_size
@@ -453,7 +463,10 @@ class DrawingCanvas:
 
     def set_strokes(self, strokes: list[dict]) -> None:
         with self._lock:
-            self._strokes = [dict(item) for item in strokes]
+            self._strokes = [
+                {**item, "points": [list(p) for p in item.get("points", ())]}
+                for item in strokes
+            ]
             self._frame = None
 
     def frame(self, t: float) -> np.ndarray:

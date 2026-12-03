@@ -496,11 +496,23 @@ class EffectsPanelMixin:
         from PIL import Image
 
         image = getattr(self.preview, "image", None)
+        if (image is None or image.isNull()) and getattr(self.preview, "gpu_live", False):
+            view = getattr(self.preview, "video_view", None)
+            if view is not None and hasattr(view, "grabFramebuffer"):
+                try:
+                    image = view.grabFramebuffer()
+                except Exception:  # noqa: BLE001
+                    image = None
         if image is not None and not image.isNull():
             rgba = image.convertToFormat(QImage.Format.Format_RGBA8888)
             width, height = rgba.width(), rgba.height()
-            data = bytes(rgba.constBits())[: width * height * 4]
-            return Image.frombytes("RGBA", (width, height), data).convert("RGB")
+            bpl = rgba.bytesPerLine()
+            raw = bytes(rgba.constBits())[: bpl * height]
+            if width > 0 and height > 0 and len(raw) >= bpl * height:
+                import numpy as np
+
+                arr = np.frombuffer(raw, dtype=np.uint8).reshape(height, bpl)[:, : width * 4]
+                return Image.fromarray(np.ascontiguousarray(arr.reshape(height, width, 4)), "RGBA").convert("RGB")
         return effect_thumbs.default_sample()
 
     def _populate_effect_grid(self, *_args) -> None:

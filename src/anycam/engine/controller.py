@@ -270,6 +270,11 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
             self._notify_canvas_attached(False)
         if self.pipeline is not None:
             self.pipeline.set_state(Gst.State.NULL)
+        gl_sink = getattr(self, "_preview_gl_sink_element", None)
+        if gl_sink is not None:
+            from .. import gl_preview
+            gl_preview.detach_sink(gl_sink)
+            self._preview_gl_sink_element = None
         if self._vcam_pipeline is not None:
             self._vcam_pipeline.set_state(Gst.State.NULL)
             self._vcam_pipeline = None
@@ -635,6 +640,11 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
             setter = getattr(self.vcam_output, "set_canvas_attached", None)
             if setter is not None:
                 setter(False)
+        if hasattr(self, "detach_extra_vcams"):
+            try:
+                self.detach_extra_vcams()
+            except Exception:  # noqa: BLE001
+                pass
         for spec in self._specs:
             # A rebuild follows: let the next canvas take the camera over.
             self.pool.release(spec, linger=True)

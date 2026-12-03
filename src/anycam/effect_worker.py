@@ -94,6 +94,13 @@ def notify_runtime_settings(device: str | None = None, model: str | None = None)
             worker.set_runtime_settings(device=device, model=model)
         except Exception:  # noqa: BLE001
             pass
+    with _INFERENCE_WORKER_LOCK:
+        infer = _INFERENCE_WORKER
+    if infer is not None:
+        try:
+            infer.set_runtime_settings(device=device, model=model)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ------------------------------------------------------------------ safe IPC
@@ -417,6 +424,8 @@ class RemoteProcessor:
                     self._spawn()
                 return self._held(image)
             width, height = image.size
+            if width <= 0 or height <= 0:
+                return self._held(image)
             size = width * height * 4
             try:
                 if self._shm is None or self._shm_size < size:
@@ -598,9 +607,12 @@ def _serve_inference(conn, device: str = "cpu", model: str = "mediapipe") -> Non
                     mh, mw = alpha.shape[:2]
                     l8 = (np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8)
                     out_bytes = l8.tobytes()
-                    with memoryview(block.buf)[:len(out_bytes)] as out_view:
-                        out_view[:] = out_bytes
-                    _send_msg(conn, ["matte", mw, mh, bool(seg_instance.sharpen)])
+                    if len(out_bytes) > len(block.buf):
+                        _send_msg(conn, ["fail", f"matte {mw}x{mh} exceeds shm buffer"])
+                    else:
+                        with memoryview(block.buf)[:len(out_bytes)] as out_view:
+                            out_view[:] = out_bytes
+                        _send_msg(conn, ["matte", mw, mh, bool(seg_instance.sharpen)])
             except Exception as exc:  # noqa: BLE001
                 try:
                     _send_msg(conn, ["fail", f"{type(exc).__name__}: {exc}"])
@@ -720,6 +732,8 @@ class InferenceWorker:
                 return None
             rgb = rgb_image if rgb_image.mode == "RGB" else rgb_image.convert("RGB")
             w, h = rgb.size
+            if w <= 0 or h <= 0:
+                return None
             raw = rgb.tobytes()
             shm = self._ensure_shm(max(len(raw), 640 * 360 * 3))
             try:
@@ -756,8 +770,13 @@ class InferenceWorker:
                 return None, True
             rgb = rgb_image if rgb_image.mode == "RGB" else rgb_image.convert("RGB")
             w, h = rgb.size
+            if w <= 0 or h <= 0:
+                return None, True
             raw = rgb.tobytes()
-            shm = self._ensure_shm(max(len(raw), 640 * 360 * 3))
+            # RVM outputs width=640 with aspect-matched height; reserve enough
+            # shared memory for tall portrait frames (e.g. 9:20 -> 640x1424).
+            est_out_h = max(360, int(round(640.0 * h / max(1, w) / 4.0) * 4) + 16)
+            shm = self._ensure_shm(max(len(raw), 640 * est_out_h * 3))
             try:
                 with memoryview(shm.buf)[:len(raw)] as view:
                     view[:] = raw

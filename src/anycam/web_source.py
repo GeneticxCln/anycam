@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 DEFAULT_WEB_FPS = 24
+_PENDING_BRIDGES: set = set()
 
 
 def available() -> bool:
@@ -114,11 +115,14 @@ class WebPageGenerator:
             return
 
         gen = self
+        # Keep bridges alive across threads until shutdown() finishes on the GUI thread.
+        pending_bridges: set = _PENDING_BRIDGES
 
         class _Bridge(QObject):
             def __init__(self) -> None:
                 super().__init__()
                 self.view: QWebEngineView | None = None
+                self.profile: QWebEngineProfile | None = None
                 self.timer: QTimer | None = None
                 self._started = False
 
@@ -128,8 +132,9 @@ class WebPageGenerator:
                     return
                 self._started = True
                 view = QWebEngineView()
-                # Off-the-record profile: keep overlay cookies/cache strictly in memory.
-                profile = QWebEngineProfile(view)
+                # Off-the-record profile owned by _Bridge (not view) so the page
+                # is always destroyed BEFORE the profile during teardown!
+                profile = QWebEngineProfile(self)
                 page = QWebEnginePage(profile, view)
                 view.setPage(page)
                 view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
@@ -147,6 +152,7 @@ class WebPageGenerator:
                     page.scripts().insert(script)
                 view.load(QUrl(gen.url))
                 view.show()
+                self.profile = profile
                 self.view = view
                 timer = QTimer(self)
                 timer.setInterval(max(33, int(round(1000.0 / gen.fps))))
@@ -160,22 +166,26 @@ class WebPageGenerator:
                     return
                 try:
                     pixmap = self.view.grab()
+                    if pixmap.isNull():
+                        return
+                    image = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+                    if image.width() != gen.width or image.height() != gen.height:
+                        image = image.scaled(
+                            gen.width, gen.height,
+                            Qt.AspectRatioMode.IgnoreAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                    w, h = image.width(), image.height()
+                    bpl = image.bytesPerLine()
+                    if w <= 0 or h <= 0 or bpl < w * 4:
+                        return
+                    raw = bytes(image.constBits())[: bpl * h]
+                    if len(raw) < bpl * h:
+                        return
+                    arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, bpl)[:, : w * 4]
+                    frame = np.ascontiguousarray(arr.reshape(h, w, 4))
                 except Exception:  # noqa: BLE001
                     return
-                if pixmap.isNull():
-                    return
-                image = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
-                if image.width() != gen.width or image.height() != gen.height:
-                    image = image.scaled(
-                        gen.width, gen.height,
-                        Qt.AspectRatioMode.IgnoreAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                w, h = image.width(), image.height()
-                bpl = image.bytesPerLine()
-                raw = bytes(image.constBits())[: bpl * h]
-                arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, bpl)[:, : w * 4]
-                frame = np.ascontiguousarray(arr.reshape(h, w, 4))
                 with gen._lock:
                     gen._latest = frame
 
@@ -198,10 +208,18 @@ class WebPageGenerator:
                     try:
                         self.view.stop()
                         self.view.close()
+                        self.view.setPage(None)
                         self.view.deleteLater()
                     except Exception:  # noqa: BLE001
                         pass
                     self.view = None
+                if self.profile is not None:
+                    try:
+                        self.profile.deleteLater()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.profile = None
+                pending_bridges.discard(self)
                 self.deleteLater()
 
         bridge = _Bridge()
@@ -256,7 +274,10 @@ class WebPageGenerator:
             if app is not None and QThread.currentThread() is app.thread():
                 bridge.shutdown()
             elif app is not None:
+                # Retain a strong ref until shutdown() executes on the GUI thread
+                # so Python never destroys a QObject on the wrong thread.
+                _PENDING_BRIDGES.add(bridge)
                 QMetaObject.invokeMethod(
                     bridge, "shutdown", Qt.ConnectionType.QueuedConnection)
         except Exception:  # noqa: BLE001
-            pass
+            _PENDING_BRIDGES.discard(bridge)

@@ -234,7 +234,8 @@ class AudioMixin:
         if src_pad is None or conv_sink is None:
             return False
         old_dsp = list(getattr(self, "_mic_dsp_elements", ()))
-        new_dsp = [*mic_dsp_elements(self.project.audio),
+        echo_probe = getattr(self, "_echo_probe_name", "")
+        new_dsp = [*mic_dsp_elements(self.project.audio, echo_probe_name=echo_probe),
                    *voice_elements(self.project.audio)]
         result = {"ok": False}
 
@@ -298,6 +299,13 @@ class AudioMixin:
 
             probe = src_pad.add_probe(Gst.PadProbeType.BLOCK_DOWNSTREAM, on_block)
             if not done.wait(0.5):
+                # The source never delivered a buffer to block on (a silent or
+                # stalled microphone).  Swapping unblocked here would race the
+                # pulsesrc streaming thread into an unlinked pad and post a
+                # fatal not-linked error, so pause the source for the swap.
+                with lock:
+                    if ran["done"]:
+                        probe = None
                 if probe:
                     try:
                         src_pad.remove_probe(probe)
@@ -306,7 +314,15 @@ class AudioMixin:
                 with lock:
                     if not ran["done"]:
                         ran["done"] = True
+                        try:
+                            src.set_state(Gst.State.PAUSED)
+                        except Exception:  # noqa: BLE001
+                            pass
                         do_swap()
+                        try:
+                            src.sync_state_with_parent()
+                        except Exception:  # noqa: BLE001
+                            pass
         else:
             do_swap()
         return result["ok"]
@@ -790,6 +806,7 @@ class AudioMixin:
         if not sink_name:
             return ""
         monitor_src = f"{sink_name}.monitor"
+        elements: list[Gst.Element] = []
         try:
             src = make("pulsesrc", "echo_ref_src", device=monitor_src)
             conv = make("audioconvert", "echo_ref_conv")
@@ -803,8 +820,23 @@ class AudioMixin:
             elements = [src, conv, res, caps, probe, sink]
             self._add(*elements)
             self._link(elements)
+            src_pad = src.get_static_pad("src")
+            if src_pad is not None:
+                self._audio_eos_pads.append(src_pad)
+            self._echo_probe_name = "mic_echo_probe"
             return "mic_echo_probe"
         except Exception:  # noqa: BLE001
+            for element in reversed(elements):
+                try:
+                    element.set_state(Gst.State.NULL)
+                except Exception:  # noqa: BLE001
+                    pass
+                if self.pipeline is not None and element.get_parent() is self.pipeline:
+                    try:
+                        self.pipeline.remove(element)
+                    except Exception:  # noqa: BLE001
+                        pass
+            self._echo_probe_name = ""
             return ""
 
     def _attach_audio_branch(
@@ -866,29 +898,18 @@ class AudioMixin:
         self._vmic_branch = None
         if branch is not None and self.pipeline is not None:
             tee, pad, elements = branch
+            # Drop any silent-vmic EOS pad registered by attach_vmic()
+            for element in elements:
+                sp = element.get_static_pad("src") if element is not None else None
+                if sp is not None and sp in self._audio_eos_pads:
+                    self._audio_eos_pads = [p for p in self._audio_eos_pads if p is not sp]
 
-            def _unlink_and_remove() -> None:
+            def _unlink_pad_only() -> None:
                 if pad is not None:
                     peer = pad.get_peer()
                     if peer is not None:
                         try:
                             pad.unlink(peer)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    if tee is not None:
-                        try:
-                            tee.release_request_pad(pad)
-                        except Exception:  # noqa: BLE001
-                            pass
-                for element in reversed(elements):
-                    try:
-                        element.set_state(Gst.State.NULL)
-                    except Exception:  # noqa: BLE001
-                        pass
-                for element in reversed(elements):
-                    if self.pipeline is not None and element.get_parent() is self.pipeline:
-                        try:
-                            self.pipeline.remove(element)
                         except Exception:  # noqa: BLE001
                             pass
 
@@ -901,7 +922,7 @@ class AudioMixin:
                     with lock:
                         if not ran["done"]:
                             ran["done"] = True
-                            _unlink_and_remove()
+                            _unlink_pad_only()
                     done.set()
                     return Gst.PadProbeReturn.REMOVE
 
@@ -915,9 +936,25 @@ class AudioMixin:
                     with lock:
                         if not ran["done"]:
                             ran["done"] = True
-                            _unlink_and_remove()
-            else:
-                _unlink_and_remove()
+                            _unlink_pad_only()
+                if tee is not None:
+                    try:
+                        tee.release_request_pad(pad)
+                    except Exception:  # noqa: BLE001
+                        pass
+            # Always perform state transitions and bin removal on the caller
+            # thread (never inside a GStreamer streaming-thread pad probe).
+            for element in reversed(elements):
+                try:
+                    element.set_state(Gst.State.NULL)
+                except Exception:  # noqa: BLE001
+                    pass
+            for element in reversed(elements):
+                if self.pipeline is not None and element.get_parent() is self.pipeline:
+                    try:
+                        self.pipeline.remove(element)
+                    except Exception:  # noqa: BLE001
+                        pass
         self.vmic_output = None
         self.report.virtual_mic = ""
         self.report.virtual_mic_error = ""
@@ -968,6 +1005,9 @@ class AudioMixin:
                         self.pipeline.remove(element)
                 self.report.virtual_mic_error = "could not link silent virtual microphone branch"
                 return False
+            sil_pad = sil.get_static_pad("src")
+            if sil_pad is not None and sil_pad not in self._audio_eos_pads:
+                self._audio_eos_pads.append(sil_pad)
             self._vmic_branch = (None, None, elements)
         self.report.virtual_mic = vmic_output.description
         self.report.virtual_mic_error = ""

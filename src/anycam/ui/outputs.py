@@ -603,7 +603,15 @@ class OutputsMixin:
         self._stop_extra_vcams()
         if not self.vcam_on:
             return
-        width, height, fps = self._vcam_mode()
+        # Match the primary vcam's active negotiated mode so _on_vcam_sample()
+        # buffers never fail negotiation on extra outputs after a resolution change.
+        primary = getattr(self, "_vcam_output", None)
+        if primary is not None and getattr(primary, "width", 0) and getattr(primary, "height", 0):
+            width = int(primary.width)
+            height = int(primary.height)
+            fps = int(getattr(primary, "fps", 0) or self._vcam_mode()[2])
+        else:
+            width, height, fps = self._vcam_mode()
         backend = self._vcam_backend()
         primary_dev = self.project.output.vcam_device or config.loopback_device()
         outputs: list[VcamOutput] = []
@@ -886,8 +894,12 @@ class OutputsMixin:
                 self.engine.detach_recorder()
             self._finish_recorder()
             return
-        problem = config.disk_guard(config.recordings_dir(self.project.output.record_dir),
-                                    self.project.output.record_min_free_mb)
+        try:
+            rec_dir = config.recordings_dir(self.project.output.record_dir)
+        except OSError as exc:
+            self._status(f"Recording not started: folder unavailable ({exc})")
+            return
+        problem = config.disk_guard(rec_dir, self.project.output.record_min_free_mb)
         if problem:
             self._status(f"Recording not started: {problem}")
             return
@@ -933,8 +945,13 @@ class OutputsMixin:
         if not self.recording or now - getattr(self, "_disk_checked", 0.0) < self.DISK_CHECK_EVERY_S:
             return False
         self._disk_checked = now
-        problem = config.disk_guard(config.recordings_dir(self.project.output.record_dir),
-                                    self.project.output.record_min_free_mb)
+        try:
+            rec_dir = config.recordings_dir(self.project.output.record_dir)
+        except OSError as exc:
+            self.toggle_record()
+            self._status(f"Recording stopped: folder unavailable ({exc})")
+            return True
+        problem = config.disk_guard(rec_dir, self.project.output.record_min_free_mb)
         if not problem:
             return False
         self.toggle_record()

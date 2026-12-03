@@ -118,9 +118,16 @@ def _save_artwork_bytes(raw_bytes: bytes, cache_dir: Path) -> str:
         with Image.open(io.BytesIO(raw_bytes)) as opened:
             img = opened.convert("RGB")
             img.thumbnail((160, 160), Image.Resampling.LANCZOS)
-            tmp = out.with_suffix(".tmp.jpg")
-            img.save(tmp, format="JPEG", quality=86)
-            tmp.replace(out)
+            tmp = cache_dir / f"{digest}.{uuid.uuid4().hex[:8]}.tmp.jpg"
+            try:
+                img.save(tmp, format="JPEG", quality=86)
+                tmp.replace(out)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
         return str(out)
     except Exception:  # noqa: BLE001 - corrupt cover must never break metadata import
         return ""
@@ -175,7 +182,7 @@ def extract_track_metadata(
         disc = GstPbutils.Discoverer.new(int(max(0.5, timeout_s) * Gst.SECOND))
         info = disc.discover_uri(src.resolve().as_uri())
         dur_ns = int(info.get_duration() or 0)
-        if dur_ns > 0:
+        if dur_ns > 0 and dur_ns != Gst.CLOCK_TIME_NONE:
             meta["duration_s"] = round(dur_ns / float(Gst.SECOND), 2)
 
         tag_lists: list[Gst.TagList] = []
@@ -219,6 +226,14 @@ def extract_track_metadata(
     return meta
 
 
+def _safe_float(val: object, default: float = 0.0) -> float:
+    try:
+        num = float(val) if val is not None else default
+    except (TypeError, ValueError):
+        return default
+    return num if (num == num and abs(num) != float("inf")) else default
+
+
 @dataclass
 class TrackRecord:
     id: str
@@ -250,12 +265,12 @@ class TrackRecord:
             title=str(data.get("title") or ""),
             artist=str(data.get("artist") or ""),
             album=str(data.get("album") or ""),
-            duration_s=max(0.0, float(data.get("duration_s") or 0.0)),
+            duration_s=max(0.0, _safe_float(data.get("duration_s"), 0.0)),
             codec=str(data.get("codec") or ""),
             artwork_path=str(data.get("artwork_path") or ""),
             favorite=bool(data.get("favorite", False)),
             fingerprint=str(data.get("fingerprint") or ""),
-            added_at=float(data.get("added_at") or 0.0),
+            added_at=_safe_float(data.get("added_at"), 0.0),
             is_stream=bool(data.get("is_stream", music.is_stream_uri(path))),
             metadata_loaded=bool(data.get("metadata_loaded", False)),
         )
@@ -297,7 +312,7 @@ class PlaybackBookmark:
         return cls(
             queue_paths=q,
             track_path=str(data.get("track_path") or ""),
-            position_s=max(0.0, float(data.get("position_s") or 0.0)),
+            position_s=max(0.0, _safe_float(data.get("position_s"), 0.0)),
             playlist_id=str(data.get("playlist_id") or ""),
             repeat=rep if rep in music.REPEAT_MODES else "all",
             shuffle=bool(data.get("shuffle", False)),

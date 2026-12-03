@@ -63,10 +63,16 @@ def prune_overlay_cache(directory: Path | None = None, *,
     the number of files removed.
     """
     directory = directory or (config.cache_dir() / "overlays")
+    entries = []
     try:
-        entries = [(path, path.stat()) for path in directory.glob("*.png")]
+        paths = list(directory.glob("*.png"))
     except OSError:
         return 0
+    for path in paths:
+        try:
+            entries.append((path, path.stat()))
+        except OSError:
+            continue
     entries.sort(key=lambda item: item[1].st_mtime)
     total = sum(stat.st_size for _path, stat in entries)
     count = len(entries)
@@ -344,16 +350,17 @@ def render_text_image(
                 image.alpha_composite(sheen)
                 draw = ImageDraw.Draw(image)
     elif st == "neon":
+        pad = min(4, max(1, (min(width, height) - 2) // 2))
         glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         gdraw = ImageDraw.Draw(glow)
         neon_col = (fg[0], fg[1], fg[2], 210)
-        gdraw.rounded_rectangle([4, 4, width - 5, height - 5], radius=radius,
+        gdraw.rounded_rectangle([pad, pad, max(pad, width - pad - 1), max(pad, height - pad - 1)], radius=radius,
                                 outline=neon_col, width=max(2, min(6, height // 20)))
         glow = glow.filter(ImageFilter.GaussianBlur(max(2.0, min(8.0, height / 16.0))))
         image.alpha_composite(glow)
         draw = ImageDraw.Draw(image)
         neon_fill = (bg[0], bg[1], bg[2], bg[3]) if bg[3] > 0 else None
-        draw.rounded_rectangle([4, 4, width - 5, height - 5], radius=radius,
+        draw.rounded_rectangle([pad, pad, max(pad, width - pad - 1), max(pad, height - pad - 1)], radius=radius,
                                fill=neon_fill, outline=neon_col, width=2)
     elif st == "gradient":
         if bg[3] > 0:
@@ -1050,9 +1057,11 @@ def apply_transform(image: Image.Image, width: int, height: int, transform) -> I
     if flip_v:
         image = ImageOps.flip(image)
     if rotation:
-        image = image.transpose({90: Image.Transpose.ROTATE_270,
-                                 180: Image.Transpose.ROTATE_180,
-                                 270: Image.Transpose.ROTATE_90}[rotation])
+        op = {90: Image.Transpose.ROTATE_270,
+              180: Image.Transpose.ROTATE_180,
+              270: Image.Transpose.ROTATE_90}.get(int(rotation) % 360)
+        if op is not None:
+            image = image.transpose(op)
     left, top, right, bottom = geometry.framing_margins(
         image.width, image.height, width, height, fit, zoom, pan)
     image = image.crop((left, top, image.width - right, image.height - bottom))
@@ -1124,9 +1133,15 @@ def image_size(layer) -> tuple[int, int] | None:
         return None
     try:
         with Image.open(source) as opened:
-            width, height = ImageOps.exif_transpose(opened).size
+            width, height = opened.size
+            try:
+                orient = opened.getexif().get(274, 1)
+                if orient in (5, 6, 7, 8):
+                    width, height = height, width
+            except Exception:  # noqa: BLE001
+                pass
         return (int(width), int(height))
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - includes DecompressionBombError, OSError, ValueError
         return None
 
 

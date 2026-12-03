@@ -33,10 +33,15 @@ class CameraMixin:
         """Return (label, device) for usable V4L2 capture nodes."""
         choices: list[tuple[str, str]] = []
         seen: set[str] = set()
-        # Never offer AnyCam's own virtual camera as an input; selecting it
-        # would feed the compositor output back into itself.
-        vcam = self.project.output.vcam_device or config.loopback_device()
-        for camera in config.list_video_devices():
+        # Scan V4L2 devices once instead of repeating v4l2-ctl subprocesses.
+        devices = config.list_video_devices()
+        vcam = self.project.output.vcam_device or ""
+        if not vcam:
+            for cam in devices:
+                if "anycam" in (cam.name or "").lower() or "loopback" in (cam.name or "").lower():
+                    vcam = cam.device
+                    break
+        for camera in devices:
             stable = config.camera_identity(camera.device)
             if not camera.formats or stable in seen:
                 continue
@@ -47,10 +52,11 @@ class CameraMixin:
             # path so the combo still matches after a replug.
             choices.append((f"{name} · {camera.device}", stable))
             seen.add(stable)
-        default = config.camera_identity(config.camera_device())
-        if (default and default not in seen and default != vcam
-                and Path(default).exists()):
-            choices.insert(0, (f"Default · {default}", default))
+        if not choices:
+            default = config.camera_identity(config.camera_device())
+            if (default and default not in seen and default != vcam
+                    and Path(default).exists()):
+                choices.insert(0, (f"Default · {default}", default))
         return choices
 
     def _refresh_cameras(self) -> None:
@@ -124,14 +130,20 @@ class CameraMixin:
             self.restart_engine()
 
     # --------------------------------------------------- camera reconnection
+    def _resolved_camera_device(self, layer) -> str:
+        """Return a camera layer's device path, resolving default ``""``."""
+        return (layer.source or "").strip() or config.camera_device()
+
     def _missing_camera_layers(self) -> dict[str, str]:
         """Camera layers whose V4L2 node is gone, mapped from layer id to device."""
-        return {
-            layer.id: layer.source
-            for layer in self.scene.layers
-            if layer.kind == "camera" and layer.source
-            and not Path(layer.source).exists()
-        }
+        missing: dict[str, str] = {}
+        for layer in self.scene.layers:
+            if layer.kind != "camera":
+                continue
+            dev = self._resolved_camera_device(layer)
+            if dev and not Path(dev).exists():
+                missing[layer.id] = dev
+        return missing
 
     def _camera_error_layers(self, message: str) -> dict[str, str]:
         """Map a pipeline error to camera layers even when the node still exists.
@@ -141,8 +153,13 @@ class CameraMixin:
         placeholder in the graph and lets the reconnect watch retry with
         backoff instead of stopping the preview until a reboot.
         """
-        cameras = {layer.id: layer.source for layer in self.scene.layers
-                   if layer.kind == "camera" and layer.source}
+        cameras: dict[str, str] = {}
+        for layer in self.scene.layers:
+            if layer.kind != "camera":
+                continue
+            dev = self._resolved_camera_device(layer)
+            if dev:
+                cameras[layer.id] = dev
         if not cameras:
             return {}
         text = message.lower()
@@ -165,13 +182,15 @@ class CameraMixin:
         if explicit:
             return explicit
         # Pool errors name their capture channel; blame only the cameras that
-        # capture feeds, and nothing at all when it feeds a different kind.
+        # capture feeds, and nothing at all when it feeds a different kind or a
+        # different scene's camera (never fall through to quarantine healthy cameras).
         channel = re.search(r"anycam-src-\d+", text)
         if channel is not None and self.engine is not None:
             fed = self.engine.layers_for_channel(channel.group(0))
             if fed:
                 return {layer_id: device for layer_id, device in cameras.items()
                         if layer_id in fed}
+            return {}
         # Only the camera source element identifies a camera failure.  The old
         # list also matched "no space left" and "failed to allocate", so a full
         # disk or a GPU allocation error from any element quarantined every
@@ -227,7 +246,7 @@ class CameraMixin:
         """Whether this scene is using a portal screen capture."""
         return any(layer.kind == "screen" for layer in self.scene.layers)
 
-    def _handle_pipeline_error(self, message: str) -> None:
+    def _handle_pipeline_error(self, message: str, *, fatal_canvas: bool = False) -> None:
         """Treat an unplugged or wedged camera as a temporary loss."""
         # Blame cameras only when the error is about a camera.  A camera node
         # that happens to be missing used to turn every error (an encoder, the
@@ -244,7 +263,23 @@ class CameraMixin:
             self.stop_engine()
             self._status(message)  # keep the failure visible after finalisation
             return
+        # If Studio preview shares the same pool, stop it so the dead V4L2
+        # capture refcount actually hits 0 and the kernel device node is freed.
+        if getattr(self, "_studio_engine", None) is not None and hasattr(self, "_stop_studio_preview"):
+            self._stop_studio_preview()
+        already_lost = all(lid in self._lost_cameras for lid in missing)
         self._lost_cameras.update(missing)
+        # A fatal main-canvas bus error (report.error) has already halted the
+        # canvas streaming thread: rebuild without the failed camera instead of
+        # swapping pads on a dead pipeline.
+        if fatal_canvas:
+            self._camera_retry_ms = min(10000, int(self._camera_retry_ms * 1.5))
+            self._rebuild_without_lost_cameras(message)
+            return
+        if already_lost and self._camera_watch.isActive():
+            # Avoid resetting the reconnect QTimer every 16 ms if an errored
+            # pool entry is still draining; keep the countdown running!
+            return
         # A camera that fails again after a reconnect must not be reopened in
         # a tight loop; repeated opens are what wedges some UVC devices.
         self._camera_retry_ms = min(10000, int(self._camera_retry_ms * 1.5))
@@ -304,9 +339,45 @@ class CameraMixin:
         if not self._lost_cameras:
             self._camera_watch.stop()
             return
-        restored = {layer_id: device
-                    for layer_id, device in self._lost_cameras.items()
-                    if Path(device).exists()}
+        # Prune layers that were deleted from the scene; skip hidden layers so
+        # we do not spin in an endless 10 s retry loop while a layer is hidden.
+        for lid in list(self._lost_cameras):
+            if self.scene.layer(lid) is None:
+                self._lost_cameras.pop(lid, None)
+        if not self._lost_cameras:
+            self._camera_watch.stop()
+            return
+        restored: dict[str, str] = {}
+        missing_video_nodes: list[str] = []
+        for layer_id, device in list(self._lost_cameras.items()):
+            layer = self.scene.layer(layer_id)
+            if layer is None or not layer.visible:
+                continue
+            if Path(device).exists():
+                restored[layer_id] = device
+            elif re.fullmatch(r"/dev/video\d+", device):
+                missing_video_nodes.append(layer_id)
+        # If a camera stored by /dev/videoN re-enumerated to a new /dev/videoM
+        # after a USB crash, rescan V4L2 once and adopt the reappeared device
+        # when unambiguous (same layer name or sole available camera).
+        if not restored and missing_video_nodes:
+            choices = self._scan_camera_choices()
+            used = {self._resolved_camera_device(l) for l in self.scene.layers
+                    if l.kind == "camera" and l.id not in self._lost_cameras}
+            avail = [(lbl, dev) for lbl, dev in choices if dev not in used and Path(dev).exists()]
+            for layer_id in missing_video_nodes:
+                layer = self.scene.layer(layer_id)
+                if layer is None:
+                    continue
+                match = next((dev for lbl, dev in avail
+                              if layer.name and layer.name.lower() in lbl.lower()), "")
+                if not match and len(avail) == 1:
+                    match = avail[0][1]
+                if match:
+                    layer.source = match
+                    self._lost_cameras[layer_id] = match
+                    restored[layer_id] = match
+                    self._mark_dirty()
         if not restored:
             return
         for layer_id in restored:
@@ -315,8 +386,15 @@ class CameraMixin:
             # Reattach the camera capture on the running canvas.  Rebuilding
             # here would stop every other source (a screen share loses its
             # portal session) and the recording and virtual camera feed.
-            failed = [layer_id for layer_id in restored
-                      if not self.engine.attach_capture(layer_id)]
+            failed: list[str] = []
+            for layer_id in restored:
+                try:
+                    ok = bool(self.engine.attach_capture(layer_id))
+                except Exception as exc:  # noqa: BLE001 - never drop remaining cameras
+                    print(f"[camera] attach_capture failed for {layer_id}: {exc}", flush=True)
+                    ok = False
+                if not ok:
+                    failed.append(layer_id)
             if failed:
                 self._lost_cameras.update(
                     {layer_id: restored[layer_id] for layer_id in failed})
@@ -334,14 +412,9 @@ class CameraMixin:
             if self._lost_cameras:
                 self._camera_watch.start(self._camera_retry_ms)
             else:
-                # Keep the backoff until the reattached camera proves healthy
-                # (stops wedged UVC cameras from spinning in a 2 s reopen loop).
-                report = getattr(self.engine, "report", None)
-                health = getattr(report, "source_health", {}) or {}
-                self._camera_reattached_at = {
-                    lid: int(health.get(lid, {}).get("frames", 0))
-                    for lid in restored
-                }
+                # Track fresh frames from the newly acquired capture (starting at 0,
+                # not the placeholder card's accumulated frame count).
+                self._camera_reattached_at = {lid: 0 for lid in restored}
                 self._camera_watch.stop()
             return
         self._quiet_engine_errors = True
@@ -381,6 +454,7 @@ class CameraMixin:
         self._camera_reattached_at = {}
         self._camera_retry_ms = 2000
         self._camera_watch.stop()
+        self._camera_watch.setInterval(2000)
 
     def _check_reattached_camera_health(self) -> None:
         """Reset camera reconnect backoff once reattached devices deliver healthy frames."""
@@ -439,8 +513,12 @@ class CameraMixin:
             'printf 0 > "$1" && sleep 0.5 && printf 1 > "$1"',
             "anycam-usb-reset", auth_file,
         ]
-        code, out = privileged.run_privileged(cmd, timeout=30.0)
-        return "" if code == 0 else (out.strip() or f"USB reset exited with {code}")
+        try:
+            res = privileged.run_as_root(cmd, timeout=30.0)
+        except Exception as exc:  # noqa: BLE001
+            return str(exc)
+        out = ((res.stderr or "") + "\n" + (res.stdout or "")).strip()
+        return "" if res.returncode == 0 else (out or f"USB reset exited with {res.returncode}")
 
     def _choose_camera_device(self) -> str:
         # A UVC replug renumbers the node (for example video0 -> video3).

@@ -387,6 +387,7 @@ class AudioPanelMixin:
         from ..engine.outputs import vspeaker
 
         want_virtual = item.checkState() == Qt.CheckState.Checked
+        item_label = item.text()
         if want_virtual and not bool(getattr(self.project.audio, "virtual_speaker", False)):
             if hasattr(self, "toggle_virtual_speaker"):
                 self.toggle_virtual_speaker(True)
@@ -395,14 +396,14 @@ class AudioPanelMixin:
         if want_virtual:
             ok = vspeaker.route_app_to_sink(stream_id, sink_name)
             if ok:
-                self._status(f"Routed {item.text()} to AnyCam Virtual Speaker")
+                self._status(f"Routed {item_label} to AnyCam Virtual Speaker")
         else:
             fallback = (
                 str(getattr(self.project.audio, "virtual_speaker_output_device", "") or "").strip()
                 or vspeaker.default_hardware_sink(exclude=sink_name)
             )
             if fallback and vspeaker.route_app_to_sink(stream_id, fallback):
-                self._status(f"Moved {item.text()} back to headphones / speakers")
+                self._status(f"Moved {item_label} back to headphones / speakers")
 
     def _restore_vspeaker_apps(self) -> None:
         from ..engine.outputs import vspeaker

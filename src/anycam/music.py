@@ -16,6 +16,7 @@ via ``interaudiosink`` -> ``interaudiosrc`` solves every failure mode of putting
 """
 from __future__ import annotations
 
+import math
 import random
 import threading
 import uuid
@@ -503,13 +504,15 @@ class MusicPlayer:
                 q_mon.set_property("max-size-time", Gst.SECOND)
                 q_mon.set_property("max-size-buffers", 0)
                 q_mon.set_property("max-size-bytes", 0)
-                m_vol.set_property("volume", 10 ** (self._gain_db / 20.0))
+                gain = self._gain_db if math.isfinite(self._gain_db) else 0.0
+                m_vol.set_property("volume", max(0.0, min(10.0, 10 ** (gain / 20.0))))
                 m_vol.set_property("mute", bool(self._muted))
                 m_sink.set_property("sync", True)
                 m_sink.set_property("async", False)
                 if self._monitor_device and self._monitor_device != "default":
                     m_sink.set_property("device", self._monitor_device)
-                for el in (q_mon, m_vol, m_conv, m_res, m_sink):
+                mon_elements = (q_mon, m_vol, m_conv, m_res, m_sink)
+                for el in mon_elements:
                     pipe.add(el)
                 mpad = tee.request_pad_simple("src_%u")
                 if (mpad is not None
@@ -518,6 +521,16 @@ class MusicPlayer:
                         and m_conv.link(m_res) and m_res.link(m_sink)):
                     self._mon_volume = m_vol
                 else:
+                    # Remove the half-linked branch so it cannot post not-linked
+                    # errors or hold the tee pad for the rest of the track.
+                    if mpad is not None:
+                        peer = mpad.get_peer()
+                        if peer is not None:
+                            mpad.unlink(peer)
+                        tee.release_request_pad(mpad)
+                    for el in mon_elements:
+                        el.set_state(Gst.State.NULL)
+                        pipe.remove(el)
                     self.monitor_error = "could not link local music speaker monitor"
 
         def on_pad(_bin, pad):
@@ -709,9 +722,9 @@ class MusicPlayer:
                 return 0.0, self._last_dur_s
             ok_p, pos = self._pipeline.query_position(Gst.Format.TIME)
             ok_d, dur = self._pipeline.query_duration(Gst.Format.TIME)
-            if ok_p and pos >= 0:
+            if ok_p and pos >= 0 and pos != Gst.CLOCK_TIME_NONE:
                 self._last_pos_s = pos / float(Gst.SECOND)
-            if ok_d and dur > 0:
+            if ok_d and dur > 0 and dur != Gst.CLOCK_TIME_NONE:
                 self._last_dur_s = dur / float(Gst.SECOND)
             return self._last_pos_s, self._last_dur_s
 
@@ -733,9 +746,12 @@ class MusicPlayer:
 
     def set_gain_db(self, db: float) -> None:
         with self._lock:
-            self._gain_db = float(db)
+            val = float(db)
+            if val != val or abs(val) == float("inf"):
+                return
+            self._gain_db = max(-60.0, min(20.0, val))
             if self._mon_volume is not None:
-                self._mon_volume.set_property("volume", 10 ** (self._gain_db / 20.0))
+                self._mon_volume.set_property("volume", max(0.0, min(10.0, 10 ** (self._gain_db / 20.0))))
 
     def set_muted(self, muted: bool) -> None:
         with self._lock:
@@ -763,7 +779,9 @@ class MusicPlayer:
                 pos, _dur = self.position_duration()
                 was_paused = self._state == "paused"
                 if self._start_current():
-                    if pos > 0.25 and not is_stream_uri(self.current_path):
+                    if pos > 0.25 and not is_stream_uri(self.current_path) and self._pipeline is not None:
+                        # Wait briefly for preroll so the seek lands instead of resetting to 0:00
+                        self._pipeline.get_state(int(1.0 * Gst.SECOND))
                         self.seek(pos)
                     if was_paused:
                         self.pause()
@@ -813,7 +831,15 @@ class MusicPlayer:
                     self._consecutive_errors += 1
                     self._teardown_pipeline()
                     if len(self._tracks) > 1 and self._consecutive_errors < len(self._tracks):
-                        self.next_track(manual=True)
+                        # Skip past any immediately-missing files to the next playable track
+                        advanced = False
+                        while self._consecutive_errors < len(self._tracks):
+                            if self.next_track(manual=True):
+                                advanced = True
+                                break
+                            self._consecutive_errors += 1
+                        if not advanced:
+                            self._state = "stopped"
                     else:
                         self._state = "stopped"
                     changed = True

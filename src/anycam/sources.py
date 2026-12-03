@@ -926,6 +926,20 @@ class Framing:
         self.crop, self.src_w, self.src_h = crop, int(src_w), int(src_h)
         self.margins: tuple[int, int, int, int] | None = None
 
+    @property
+    def source_size(self) -> tuple[int, int]:
+        return (self.src_w, self.src_h)
+
+    @source_size.setter
+    def source_size(self, size: tuple[int, int]) -> None:
+        self.src_w, self.src_h = int(size[0]), int(size[1])
+        self.margins = None
+
+    def set_source_size(self, src_w: int, src_h: int, rotation: int = 0) -> None:
+        turned_w, turned_h = geometry.rotated_size(int(src_w), int(src_h), rotation)
+        self.src_w, self.src_h = int(turned_w), int(turned_h)
+        self.margins = None
+
     def apply(self, layer, box_w: int, box_h: int) -> tuple[int, int, int, int]:
         fit, _fh, _fv, _rot, zoom, pan = geometry.layer_transform(layer)
         margins = geometry.framing_margins(
@@ -997,6 +1011,7 @@ def _finish_chain(chain: SourceChain, width: int, height: int, fps: int, *,
         if rgb_pad is not None:
             chain.effects["rgb_pad"] = rgb_pad
             chain.cleanup.append(lambda fx_map=chain.effects: _remove_cpu_rgb_probe(fx_map))
+            chain.cleanup.append(lambda fx_map=chain.effects: _remove_cpu_spill_probe(fx_map))
         apply_effects(chain.effects, getattr(layer, "effects", None) or Effects())
 
 
@@ -1839,10 +1854,17 @@ def web_chain(url: str, width: int, height: int, fps: int, layer=None) -> Source
     import weakref
 
     src_ref = weakref.ref(src)
-    weakref.finalize(chain, stop_ev.set)
+
+    def _finalize_web(ev=stop_ev, g=gen) -> None:
+        ev.set()
+        try:
+            g.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    weakref.finalize(chain, _finalize_web)
 
     def pump() -> None:
-        index = 0
         interval = 1.0 / web_fps
         while not stop_ev.is_set():
             cur_src = src_ref()
@@ -1852,9 +1874,9 @@ def web_chain(url: str, width: int, height: int, fps: int, layer=None) -> Source
             arr = gen.frame(started)
             data = arr.tobytes()
             buf = Gst.Buffer.new_wrapped(data)
-            buf.pts = index * step_ns
+            # Leave pts=NONE so appsrc do-timestamp=True stamps each buffer at
+            # the live canvas running time (prevents T-second late drops).
             buf.duration = step_ns
-            index += 1
             try:
                 ret = cur_src.emit("push-buffer", buf)
             except Exception:  # noqa: BLE001
@@ -1882,6 +1904,10 @@ def web_chain(url: str, width: int, height: int, fps: int, layer=None) -> Source
         stop_ev.set()
         try:
             src.disconnect(need_data_id)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            src.emit("end-of-stream")
         except Exception:  # noqa: BLE001
             pass
         w = worker_holder[0]

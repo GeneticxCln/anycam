@@ -280,6 +280,14 @@ class ProjectIOMixin:
         self.auto_gain_check.blockSignals(True)
         self.auto_gain_check.setChecked(bool(self.project.audio.mic_auto_gain))
         self.auto_gain_check.blockSignals(False)
+        if hasattr(self, "echo_cancel_check"):
+            self.echo_cancel_check.blockSignals(True)
+            self.echo_cancel_check.setChecked(bool(getattr(self.project.audio, "mic_echo_cancel", False)))
+            self.echo_cancel_check.blockSignals(False)
+        if hasattr(self, "transient_denoise_check"):
+            self.transient_denoise_check.blockSignals(True)
+            self.transient_denoise_check.setChecked(bool(getattr(self.project.audio, "mic_neural_denoise", False)))
+            self.transient_denoise_check.blockSignals(False)
         from .. import inference, segment
 
         inference.set_preference(self.project.output.effects_device)
@@ -288,7 +296,17 @@ class ProjectIOMixin:
         self._update_segmentation_note()
         # State that belonged to the project that was open before.
         self._backdrop_insets.clear()
-        self._lost_cameras.clear()
+        if hasattr(self, "_forget_lost_cameras"):
+            self._forget_lost_cameras()
+        else:
+            self._lost_cameras.clear()
+        self._effects_bypassed = False
+        if hasattr(self, "_bypass_saved_effects"):
+            self._bypass_saved_effects.clear()
+        if hasattr(self, "_music_pending_resume"):
+            self._music_pending_resume = None
+        if hasattr(self, "_music_last_sig"):
+            self._music_last_sig = ()
         self.preview.canvas_size = (self.project.output.canvas_w,
                                     self.project.output.canvas_h)
         self._sync_output_controls()

@@ -173,6 +173,8 @@ class EngineMixin:
                 # now instead of waiting for the next status tick.
                 self._vcam_retry_at = 0.0
                 self._recover_vcam()
+            if self.vcam_on and hasattr(self, "_sync_extra_vcams"):
+                self._sync_extra_vcams()
         except Exception as exc:  # noqa: BLE001
             failed = self.engine if self.engine is not None else candidate
             self.engine = None
@@ -485,7 +487,11 @@ class EngineMixin:
         self.frame_ready.emit()
 
     def _resume_gpu_preview(self) -> None:
-        if getattr(self, "_ui_blocked", 0) or getattr(self, "_closing", False):
+        if getattr(self, "_closing", False):
+            return
+        if getattr(self, "_ui_blocked", 0):
+            # Re-check shortly instead of abandoning the opaque Quick view on top.
+            QTimer.singleShot(250, self._resume_gpu_preview)
             return
         from .. import gl_preview
 
@@ -739,7 +745,7 @@ class EngineMixin:
             return
         if self.engine.report.error:
             self._handle_pipeline_error(
-                f"Pipeline error: {self.engine.report.error}")
+                f"Pipeline error: {self.engine.report.error}", fatal_canvas=True)
             return
         self._handle_rtmp_report()
         vcam_error = getattr(self.engine.report, "vcam_error", "")

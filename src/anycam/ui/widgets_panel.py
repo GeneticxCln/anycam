@@ -485,6 +485,12 @@ class WidgetsPanelMixin:
             self._widget_push_timer.start()
 
     def _flush_widget_live_update(self) -> None:
+        if getattr(self, "_closing", False):
+            return
+        if getattr(self, "_ui_blocked", 0):
+            if self._widget_pending_layer_id:
+                self._widget_push_timer.start()
+            return
         lid = self._widget_pending_layer_id
         self._widget_pending_layer_id = ""
         if not lid:
@@ -557,6 +563,9 @@ class WidgetsPanelMixin:
             item = lay.takeAt(0)
             w = item.widget()
             if w is not None:
+                # Block signals before detaching so focus-loss editingFinished
+                # cannot fire stale edits against the previous layer mid-switch.
+                w.blockSignals(True)
                 w.setParent(None)
                 w.deleteLater()
             elif item.layout() is not None:

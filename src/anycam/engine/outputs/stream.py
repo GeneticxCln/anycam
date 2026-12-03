@@ -318,6 +318,10 @@ class StreamMixin:
                 keep_handlers.append((obj, handler))
         if hasattr(self, "_signal_handlers"):
             self._signal_handlers = keep_handlers
+        # Unlink tee pads under a blocking probe FIRST so the running tee's
+        # streaming thread never pushes into a branch that is going to NULL.
+        self._unlink_tee_pad_safely(video_tee_pad)
+        self._unlink_tee_pad_safely(audio_tee_pad)
         for element in (*reversed(video_elements), *reversed(audio_elements)):
             element.set_state(Gst.State.NULL)
         if video_tee_pad is not None and self.tee is not None:
@@ -499,9 +503,15 @@ class StreamMixin:
                           and state.publisher.audio_src is not None
                           and not state.failed_flag]
         if appsrc is not None:
-            appsrc.emit("push-sample", sample)
+            try:
+                appsrc.emit("push-sample", sample)
+            except Exception:  # noqa: BLE001
+                pass
         for extra_src in extra_srcs:
-            extra_src.emit("push-sample", sample)
+            try:
+                extra_src.emit("push-sample", sample)
+            except Exception:  # noqa: BLE001
+                pass
         return Gst.FlowReturn.OK
 
     def _poll_rtmp_bus(self) -> None:
@@ -511,7 +521,8 @@ class StreamMixin:
             error = self._pop_error(self._rtmp_bus)
             if error:
                 self.report.rtmp_error = config.redact_text(error, self.rtmp)
-                self._rtmp_failed = True
+                with self._get_rtmp_lock():
+                    self._rtmp_failed = True
                 self._rtmp_state.error = self.report.rtmp_error
                 self._teardown_rtmp()
                 self._schedule(self._rtmp_state, now)
@@ -596,9 +607,10 @@ class StreamMixin:
             error = self._pop_error(publisher.bus)
             if error:
                 state.error = config.redact_text(error, state.url)
-                state.failed_flag = True
+                with self._get_rtmp_lock():
+                    state.failed_flag = True
+                    state.publisher = None
                 self._discard(publisher)
-                state.publisher = None
                 self._schedule(state, now)
             elif publisher.first_data and state.state != "live":
                 state.state = "live"
@@ -616,7 +628,8 @@ class StreamMixin:
                 return
             publisher.feed.skipping = True
             force_keyframe(self._rtmp_encoder)
-            state.publisher, state.failed_flag = publisher, False
+            with self._get_rtmp_lock():
+                state.publisher, state.failed_flag = publisher, False
             state.restarts += 1
             state.state = "connecting"
             self._start_async(publisher)

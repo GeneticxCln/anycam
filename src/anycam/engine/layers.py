@@ -357,9 +357,12 @@ class LayerMixin:
         health_target: list[str | None] = [layer.id]
         chain._health_target = health_target  # type: ignore[attr-defined]
 
+        from ..widgets import NATIVE_WIDGET_KINDS
+
         _RETIME_KINDS = (
             LIVE_KINDS
-            | {"video", "test", "animation", "particles", "gif",
+            | frozenset(NATIVE_WIDGET_KINDS)
+            | {"video", "test", "animation", "particles", "gif", "web",
                "ticker", "lower_third", "clock", "timer", "drawing"}
         )
         retime = self.canvas_backend == "gpu" and layer.kind in _RETIME_KINDS
@@ -486,6 +489,32 @@ class LayerMixin:
     def _sizing_policy(layer: Layer) -> str:
         """Cover and stretch fill the pad; contain is centred inside it."""
         return "none" if geometry.fit_mode(layer.fit) != "contain" else "keep-aspect-ratio"
+
+    def set_layer_crop(self, layer_id: str) -> bool:
+        """Recompute a captured layer's videocrop margins for its current source size.
+
+        A layer built before its capture existed (or before a replug changed
+        the camera mode) computed margins from a probed size; feeding a
+        smaller frame into those margins fails negotiation.
+        """
+        layer = self.scene.layer(layer_id)
+        chain = self._layer_chains.get(layer_id)
+        crop_el = getattr(chain, "effects", {}).get("crop") if chain else None
+        size = self.layer_sources.get(layer_id)
+        if layer is None or crop_el is None or not size:
+            return False
+        factory = crop_el.get_factory() if hasattr(crop_el, "get_factory") else None
+        if factory is None or factory.get_name() != "videocrop":
+            return False
+        crop = ((0.0, 0.0, 0.0, 0.0) if layer.id == getattr(self, "preview_crop_layer", "")
+                else layer.crop)
+        left, top, right, bottom = geometry.crop_pixels(int(size[0]), int(size[1]), crop)
+        for prop, value in (("left", left), ("top", top), ("right", right), ("bottom", bottom)):
+            try:
+                crop_el.set_property(prop, int(value))
+            except Exception:  # noqa: BLE001
+                return False
+        return True
 
     def set_layer_framing(self, layer_id: str) -> bool:
         """Apply a layer's zoom, pan and cover window live (no rebuild).
@@ -615,9 +644,13 @@ class LayerMixin:
             if old_size and entry.source_size and tuple(old_size) != tuple(entry.source_size):
                 chain = self._layer_chains.get(layer_id)
                 framing = getattr(chain, "effects", {}).get("framing") if chain else None
-                if framing is not None and hasattr(framing, "source_size"):
-                    framing.source_size = tuple(entry.source_size)
+                if framing is not None and hasattr(framing, "set_source_size"):
+                    framing.set_source_size(
+                        entry.source_size[0], entry.source_size[1],
+                        rotation=int(getattr(layer, "rotation", 0) or 0),
+                    )
                     self.set_layer_framing(layer_id)
+                self.set_layer_crop(layer_id)
         layer.visible = visible
         pad.set_property("alpha", float(clamp(layer.alpha)) if visible else 0.0)
         self.apply_layer_audio(layer)
@@ -725,6 +758,12 @@ class LayerMixin:
                 # pile up cards.
                 placeholder.set_property("alpha", 0.0)
                 if placeholder_chain is not None:
+                    for clean in list(getattr(placeholder_chain, "cleanup", ())):
+                        try:
+                            clean()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    placeholder_chain.cleanup.clear()
                     self._dispose_chain(placeholder_chain, placeholder)
             if layer.name in self.report.camera_placeholders:
                 self.report.camera_placeholders.remove(layer.name)
@@ -745,9 +784,15 @@ class LayerMixin:
         self._layer_acquired.add(layer_id)
         self.layer_sources[layer_id] = entry.source_size
         chain = self._layer_chains.get(layer_id)
-        if chain is not None and chain.framing is not None:
-            chain.framing.source_size = entry.source_size
+        framing = getattr(chain, "effects", {}).get("framing") if chain is not None else None
+        if framing is not None and entry.source_size and hasattr(framing, "set_source_size"):
+            framing.set_source_size(
+                entry.source_size[0], entry.source_size[1],
+                rotation=int(getattr(layer, "rotation", 0) or 0),
+            )
             self.set_layer_framing(layer_id)
+        if entry.source_size:
+            self.set_layer_crop(layer_id)
         self._record_camera_mode(layer_id, entry)
         if entry.probe_error:
             self.report.camera_probe_error = entry.probe_error
@@ -1077,6 +1122,7 @@ class LayerMixin:
         self._camera_modes.clear()
         self._pads_with_data = {layer_id for layer_id in self._pads_with_data
                                 if layer_id in self._layer_pads}
+        incoming_visible = {layer.id: layer.visible for layer in scene.layers}
         incoming: list[Layer] = []
         for layer in sorted(scene.layers, key=lambda item: item.z):
             if _empty_drawing(layer):
@@ -1084,6 +1130,8 @@ class LayerMixin:
             if not self.add_layer(layer):
                 for added in reversed(incoming):
                     self.detach_layer(added.id, pin=False)
+                for added in incoming:
+                    added.visible = incoming_visible.get(added.id, added.visible)
                 self.scene = old
                 self._ghosts = []
                 if animate:

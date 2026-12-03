@@ -220,6 +220,7 @@ class PhoneReceiver:
             self.error = f"{err.message} ({debug})"
             print(f"[phone] {self.device}: {self.error}", file=sys.stderr, flush=True)
             self._emit("failed", err.message)
+            self._trigger_close()
         return Gst.BusSyncReply.DROP
 
     def _on_webrtc_pad(self, _webrtc, pad) -> None:
@@ -240,6 +241,8 @@ class PhoneReceiver:
         decode.sync_state_with_parent()
         sink_pad = decode.get_static_pad("sink")
         if sink_pad is None or pad.link(sink_pad) != Gst.PadLinkReturn.OK:
+            decode.set_state(Gst.State.NULL)
+            pipeline.remove(decode)
             self.error = "could not link incoming WebRTC stream to decoder"
             print(f"[phone] {self.device}: {self.error}", file=sys.stderr, flush=True)
             self._emit("failed", self.error)
@@ -317,6 +320,7 @@ class PhoneReceiver:
         if linked:
             for element in elements:
                 element.sync_state_with_parent()
+            probe_entry = None
             sink_pad = sink.get_static_pad("sink")
             if sink_pad is not None:
                 probe_id = sink_pad.add_probe(Gst.PadProbeType.BUFFER, self._on_frame)
@@ -324,13 +328,22 @@ class PhoneReceiver:
                     if self.closed:
                         should_remove = True
                     else:
-                        self._probes.append((sink_pad, probe_id))
+                        probe_entry = (sink_pad, probe_id)
+                        self._probes.append(probe_entry)
                         should_remove = False
                 if should_remove:
                     sink_pad.remove_probe(probe_id)
                     return
             queue_sink = queue.get_static_pad("sink")
             if queue_sink is None or pad.link(queue_sink) != Gst.PadLinkReturn.OK:
+                if probe_entry is not None:
+                    with self._lock:
+                        if probe_entry in self._probes:
+                            self._probes.remove(probe_entry)
+                    try:
+                        probe_entry[0].remove_probe(probe_entry[1])
+                    except Exception:  # noqa: BLE001
+                        pass
                 linked = False
         if not linked:
             for element in elements:

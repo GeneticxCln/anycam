@@ -624,6 +624,13 @@ class LayersMixin:
                     return layer
                 attached = self.engine.add_layer(
                     layer, screen_fd=fd, screen_size=size)
+                if not attached and isinstance(fd, int) and fd >= 0:
+                    import os
+
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
             else:
                 needs_mixer = False
                 if (layer.kind in ("video", "phone")
@@ -1322,11 +1329,13 @@ class LayersMixin:
         self._sync_transform_fields()
 
     def _preview_edit_finished(self, layer_id: str, rebuild: bool) -> None:
+        if getattr(self, "_closing", False):
+            return
         self._commit_layout_edit()
         layer = self.scene.layer(layer_id)
         if layer is None:
             return
-        if rebuild and self.engine is not None:
+        if rebuild and self.engine is not None and not getattr(self, "_ui_blocked", 0):
             self.restart_engine()
         if rebuild:
             self._status(f"Updated {layer.name}")

@@ -297,16 +297,18 @@ class VirtualSpeakerBus:
         clean_desc = sanitize_vspeaker_name(description)
         want_hear = bool(hear_locally)
         with self._lock:
-            self.sink_name = sink_name
+            old_sink_name = self.sink_name
             resolved_target = self._resolve_target(target_sink)
             if (
                 self.active
+                and old_sink_name == sink_name
                 and self.description == clean_desc
                 and self.target_sink == resolved_target
                 and self.hear_locally == want_hear
             ):
                 return True
             self.stop(restore_apps=False)
+            self.sink_name = sink_name
             self.description = clean_desc
             self.target_sink = resolved_target
             self.hear_locally = want_hear

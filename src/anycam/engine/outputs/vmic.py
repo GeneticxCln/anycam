@@ -439,16 +439,14 @@ class VirtualMicOutput:
                 if self._proc is not None:
                     rc = self._proc.poll()
                     if rc is not None:
-                        self._active = False
-                        self._proc = None
                         self.error = f"virtual microphone helper exited (code {rc})"
+                        self.stop()
                         return False
                 if self._feed_proc is not None:
                     rc = self._feed_proc.poll()
                     if rc is not None:
-                        self._active = False
-                        self._feed_proc = None
                         self.error = f"virtual microphone feeder exited (code {rc})"
+                        self.stop()
                         return False
             return True
 
@@ -470,6 +468,17 @@ class VirtualMicOutput:
                     pass
             feed_proc = self._feed_proc
             self._feed_proc = None
+            # Terminate pw-cat first so any blocked write wakes up, join the
+            # feeder thread BEFORE closing stdin (avoids concurrent close/write).
+            if feed_proc is not None:
+                try:
+                    feed_proc.terminate()
+                except Exception:  # noqa: BLE001
+                    pass
+            feed_thread = self._feed_thread
+            self._feed_thread = None
+            if feed_thread is not None and feed_thread is not threading.current_thread():
+                feed_thread.join(timeout=0.5)
             if feed_proc is not None:
                 if feed_proc.stdin is not None:
                     try:
@@ -477,7 +486,6 @@ class VirtualMicOutput:
                     except Exception:  # noqa: BLE001
                         pass
                 try:
-                    feed_proc.terminate()
                     feed_proc.wait(timeout=1.0)
                 except Exception:  # noqa: BLE001
                     try:
@@ -485,10 +493,6 @@ class VirtualMicOutput:
                         feed_proc.wait(timeout=0.5)
                     except Exception:  # noqa: BLE001
                         pass
-            feed_thread = self._feed_thread
-            self._feed_thread = None
-            if feed_thread is not None and feed_thread is not threading.current_thread():
-                feed_thread.join(timeout=0.5)
             proc = self._proc
             self._proc = None
             if proc is not None:

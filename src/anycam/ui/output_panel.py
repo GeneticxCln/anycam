@@ -285,7 +285,11 @@ class OutputPanelMixin:
         had_url = bool(target.publish_url())
         if source_view["server_edit"] is not None:
             target.server_url = source_view["server_edit"].text().strip()
-        target.stream_key = source_view["key_edit"].text().strip()
+        new_key = source_view["key_edit"].text().strip()
+        # Preserve an existing keyring reference when the user only edited
+        # server_url while the masked key_edit placeholder is blank.
+        if new_key or not credentials.has_reference(target.stream_key) or source_view["key_edit"].isModified():
+            target.stream_key = new_key
         # First time valid credentials are entered, automatically arm the platform toggle.
         if not had_url and target.publish_url() and not streaming.validate_stream_url(target.publish_url()):
             target.enabled = True
@@ -638,9 +642,12 @@ class OutputPanelMixin:
         self._mark_dirty()
 
     def _update_record_free(self) -> None:
-        folder = config.recordings_dir(self.project.output.record_dir)
-        self.record_free_label.setText(
-            f"{config.disk_free_mb(folder) / 1024:.1f} GiB free in {folder}")
+        try:
+            folder = config.recordings_dir(self.project.output.record_dir)
+            free_gib = config.disk_free_mb(folder) / 1024
+            self.record_free_label.setText(f"{free_gib:.1f} GiB free in {folder}")
+        except OSError as exc:
+            self.record_free_label.setText(f"Recordings folder unavailable ({exc})")
 
     def _stream_preset_changed(self, *_args) -> None:
         preset = str(self.stream_preset.currentData() or "custom")
@@ -1128,6 +1135,8 @@ class OutputPanelMixin:
         encoders.start_background_probe(force=True)
 
         def finished() -> None:
+            if getattr(self, "_closing", False) or getattr(self, "_torn_down", False):
+                return
             if encoders.probe_running():
                 QTimer.singleShot(500, finished)
                 return

@@ -173,19 +173,9 @@ class FaceTrack:
         from . import effect_worker
 
         if effect_worker.slim_isolation_active():
-            rgb = np.asarray(sample.convert("RGB"), dtype=np.uint8)
-            raw = effect_worker.shared_inference_worker().detect_faces(rgb)
-            if raw is not None:
-                return [
-                    face_module.Face(
-                        x=float(d["x"]), y=float(d["y"]),
-                        w=float(d["w"]), h=float(d["h"]),
-                        score=float(d.get("score", 1.0)),
-                        landmarks=tuple((float(p[0]), float(p[1])) for p in d["landmarks"])
-                        if d.get("landmarks") else None,
-                    )
-                    for d in raw
-                ]
+            found = effect_worker.shared_inference_worker().detect_faces(sample)
+            if found is not None:
+                return found
         detector = face_module.shared_detector()
         if detector is None:
             return None
@@ -313,16 +303,16 @@ class PersonMask:
         from . import effect_worker
 
         alpha = None
+        sharpen = seg.sharpen
         if effect_worker.slim_isolation_active():
-            rgb = np.asarray(sample.convert("RGB"), dtype=np.uint8)
-            matte = effect_worker.shared_inference_worker().segment(rgb)
-            if matte is not None:
-                alpha = matte.astype(np.float32) * (1.0 / 255.0)
+            alpha, remote_sharpen = effect_worker.shared_inference_worker().segment_person(sample)
+            if alpha is not None:
+                sharpen = remote_sharpen
         if alpha is None:
             alpha = seg.alpha(sample)
         if alpha is None:
             raise RuntimeError("segmentation failed")
-        small = self._smoothed(alpha, previous, seg.sharpen)
+        small = self._smoothed(alpha, previous, sharpen)
         return small, self._full_size(small, size), stamp
 
     def _refresh(self, image: Image.Image, now: float) -> None:
@@ -1239,11 +1229,29 @@ class ProcessorRunner:
         self._started = time.monotonic()
         self.frames = 0
         self.errors = 0
+        self._out_caps = None
+        self._close_lock = threading.Lock()
+        self._close_pending = False
+        self._closed = False
         self._thread = threading.Thread(target=self._run, name=f"anycam-fx-{name}",
                                         daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
+        try:
+            self._run_loop()
+        finally:
+            # stop() could not wait for this thread (a slow inference call);
+            # close the processor here, once nothing is inside process().
+            with self._close_lock:
+                if self._close_pending and not self._closed:
+                    self._closed = True
+                    try:
+                        self.processor.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def _run_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 sample = self.sink.emit("try-pull-sample", 100 * Gst.MSECOND)
@@ -1268,7 +1276,16 @@ class ProcessorRunner:
                 self._push_raw(sample)
 
     def _handle(self, sample) -> None:
-        caps = sample.get_caps().get_structure(0)
+        sample_caps = sample.get_caps()
+        if self._out_caps is None or not sample_caps.is_equal(self._out_caps):
+            # Upstream changed size (or appsrc was built with a guessed size):
+            # keep appsrc caps matching the buffers this runner pushes.
+            try:
+                self.source.set_property("caps", sample_caps)
+                self._out_caps = sample_caps
+            except Exception:  # noqa: BLE001
+                pass
+        caps = sample_caps.get_structure(0)
         width, height = int(caps.get_value("width")), int(caps.get_value("height"))
         buffer = sample.get_buffer()
         ok, info = buffer.map(Gst.MapFlags.READ)
@@ -1300,6 +1317,14 @@ class ProcessorRunner:
         self._stop.set()
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=1.5)
+        with self._close_lock:
+            if self._closed:
+                return
+            if self._thread.is_alive() and threading.current_thread() is not self._thread:
+                # Still inside process(): never close the processor under it.
+                self._close_pending = True
+                return
+            self._closed = True
         self.processor.close()
 
 
