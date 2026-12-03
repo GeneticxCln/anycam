@@ -54,6 +54,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         recorder: Recorder | None = None,
         vcam: bool = False,
         vcam_output: VcamOutput | None = None,
+        vmic_output=None,
         preview: bool = False,
         audio: bool = False,
         rtmp: str | None = None,
@@ -131,6 +132,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
             self.record_path = str(record_path) if record_path else ""
         self.want_vcam = vcam
         self.vcam_output = vcam_output
+        self.vmic_output = vmic_output
         self.preview = preview
         self.audio = audio
         self.rtmp = rtmp or ""
@@ -166,6 +168,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._preview_gate_open = False
         self._preview_gate_deadline = 0.0
         self.media_volume: Gst.Element | None = None
+        self.music_player = None
         self._layer_audio: dict[str, tuple] = {}
         self._audio_levels: dict[str, tuple[float, float, float]] = {}
         self._media_items: list[str] = []
@@ -224,6 +227,10 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._eos_seen = False
         self._error_seen = False
         self.audio_mixer: Gst.Element | None = None
+        self._content_mixer: Gst.Element | None = None
+        self._pre_desktop_tee: Gst.Element | None = None
+        self._mic_raw_tee: Gst.Element | None = None
+        self._vmic_branch: tuple | None = None
         self.mic_source: Gst.Element | None = None
         self.mic_volume: Gst.Element | None = None
         self.desktop_volume: Gst.Element | None = None
@@ -454,6 +461,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         # Captures must be live before the canvas prerolls, or the compositor
         # sees no active pad and the first preview frame is late.
         self.pool.start()
+        self._start_music_player()
         if self._vcam_pipeline is not None:
             self._vcam_pipeline.set_state(Gst.State.PLAYING)
         if self._rtmp_pipeline is not None:
@@ -462,6 +470,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self.start_extra_targets(clock)
         result = self.pipeline.set_state(Gst.State.PLAYING)
         if result == Gst.StateChangeReturn.FAILURE:
+            self._stop_music_player()
             self.report.error = "pipeline failed to start"
             self._abort_build()
             self._vcam_bus = None
@@ -482,6 +491,11 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         if name == "mic":
             self.mic_level_db = peak
             self.report.mic_level_db = peak
+        # Feed live audio levels directly into audio-reactive widgets (Cava Visualizer, Disco Globe)
+        for chain in self._layer_chains.values():
+            ctrl = getattr(chain, "control", None)
+            if ctrl is not None and hasattr(ctrl, "set_audio_level"):
+                ctrl.set_audio_level(name, peak, loud)
 
     def pump(self, timeout_ms: int = 50) -> list[Gst.Message]:
         if self.bus is None:
@@ -532,9 +546,19 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
                 self._vcam_error_from_output = False
                 self.report.vcam_error = ""
                 self.report.vcam_active = self._vcam_valve is not None
+        if self.vmic_output is not None and not self.vmic_output.poll() and self.vmic_output.error:
+            self.report.virtual_mic_error = self.vmic_output.error
+            self.report.virtual_mic = ""
         self._poll_rtmp_bus()
         self.pool.poll_errors()
         errors = self.pool.errors()
+        # Swap any corrupt/unplayable video file to an explicit on-canvas error
+        # card live so it doesn't sit as a silent black pad.
+        for channel, message in list(errors.items()):
+            for lid in list(self.layers_for_channel(channel)):
+                layer = self._find_layer(lid)
+                if layer is not None and layer.kind == "video":
+                    self.mark_video_error_card(lid, message)
         # Clear stale errors too: a dropped capture is no longer failing, and
         # keeping its old message makes the GUI rebuild the canvas on every
         # tick and lose a live screen share.
@@ -549,6 +573,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         if self.pipeline is None or self._stopped:
             return self.report.as_dict()
         self._stopping = True
+        self._stop_music_player()
         run = self._transition
         if run is not None:
             run.stop.set()                 # no pad is touched once teardown starts
@@ -660,11 +685,16 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._audio_eos_pads.clear()
         self._layer_audio.clear()
         self.audio_mixer = None
+        self._content_mixer = None
+        self._pre_desktop_tee = None
+        self._mic_raw_tee = None
+        self._vmic_branch = None
         self.audio_tee = None
         self.mic_source = None
         self.mic_volume = None
         self.desktop_volume = None
         self.media_volume = None
+        self.music_player = None
         self._recorder_valve = None
         self._record_encoder = None
         self._record_sink = None
@@ -682,7 +712,10 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._audio_raw_tee = None
         self._media_decode = None
         self._media_sink = None
+        self._media_src = None
         self._media_eos_pad = None
+        if hasattr(self, "_video_error_cards"):
+            self._video_error_cards.clear()
         self._vcam_caps_filter = None
         self._rtmp_bus = None
         self._rtmp_video_elements = []

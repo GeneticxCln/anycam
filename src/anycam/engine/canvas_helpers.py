@@ -23,18 +23,72 @@ def canvas_requested() -> str:
     return value if value in ("cpu", "gpu") else ""
 
 
+# Software OpenGL renderers emulate GL on CPU threads (e.g. 16 llvmpipe threads)
+# and saturate every core at 1080p60, freezing both the camera and the UI.
+_SOFTWARE_GL_TOKENS = ("llvmpipe", "softpipe", "swrast", "lavapipe", "swiftshader")
+
+
+def is_software_gl_renderer(renderer: str) -> bool:
+    low = (renderer or "").strip().lower()
+    return any(tok in low for tok in _SOFTWARE_GL_TOKENS)
+
+
+@functools.lru_cache(maxsize=1)
+def gl_renderer() -> str:
+    """Query GStreamer's active ``GL_RENDERER`` string (or "" if unavailable)."""
+    import ctypes
+
+    try:
+        gi.require_version("GstGL", "1.0")
+        from gi.repository import GstGL
+    except (ImportError, ValueError):
+        return ""
+    try:
+        disp = GstGL.GLDisplay.new()
+        ctx = GstGL.GLContext.new(disp)
+        if not ctx.create(None):
+            return ""
+        found: list[str] = []
+
+        def _query(_ctx, _data) -> None:
+            for soname in ("libOpenGL.so.0", "libGL.so.1", "libGLESv2.so.2"):
+                try:
+                    lib = ctypes.CDLL(soname)
+                    lib.glGetString.restype = ctypes.c_char_p
+                    raw = lib.glGetString(0x1F01)  # GL_RENDERER
+                    if raw:
+                        found.append(raw.decode("utf-8", errors="replace").strip())
+                        return
+                except OSError:
+                    continue
+
+        ctx.thread_add(_query, None)
+        return found[0] if found else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def software_gl_renderer() -> str:
+    """Return the active software GL renderer name, or "" when hardware GL is used."""
+    renderer = gl_renderer()
+    return renderer if is_software_gl_renderer(renderer) else ""
+
+
 @functools.lru_cache(maxsize=1)
 def gl_canvas_problem() -> str:
     """Why the GL canvas cannot run here; empty when a real frame made it.
 
-    The elements being installed is not enough: a GL context can fail, and on
-    NVIDIA an upload can silently produce black textures.  So one small
-    frame goes through upload -> glvideomixer -> download and its colour is
-    checked.
+    The elements being installed is not enough: a GL context can fail, fall back
+    to CPU software emulation (``llvmpipe``), or on NVIDIA silently produce
+    black textures.  So software renderers are rejected and one small frame
+    goes through upload -> glvideomixer -> download and its colour is checked.
     """
     for factory in ("glvideomixer", "glupload", "gldownload"):
         if Gst.ElementFactory.find(factory) is None:
             return f"{factory} is not installed"
+    sw = software_gl_renderer()
+    if sw:
+        return f"OpenGL is using CPU software renderer ({sw}); using CPU canvas instead"
     try:
         pipeline = Gst.parse_launch(
             "videotestsrc num-buffers=4 pattern=red ! "

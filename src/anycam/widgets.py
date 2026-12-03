@@ -128,6 +128,51 @@ WIDGET_CATALOG: tuple[WidgetPreset, ...] = (
         vertical_box=(0.66, 0.72, 0.28, 0.20),
     ),
     WidgetPreset(
+        kind="alert_banner",
+        title="Celebration Alert",
+        subtitle="Animated New Year / event banner",
+        badge="★",
+        accent="#facc15",
+        default_box=(0.24, 0.08, 0.52, 0.14),
+        vertical_box=(0.06, 0.12, 0.88, 0.085),
+    ),
+    WidgetPreset(
+        kind="live_badge",
+        title="Live Status Pill",
+        subtitle="Pulsing LIVE / ON AIR status badge",
+        badge="●",
+        accent="#f43f5e",
+        default_box=(0.04, 0.05, 0.18, 0.075),
+        vertical_box=(0.06, 0.05, 0.38, 0.048),
+    ),
+    WidgetPreset(
+        kind="visualizer",
+        title="Cava Visualizer",
+        subtitle="Audio-reactive Cava bars, wave & rings",
+        badge="ılı",
+        accent="#22d3ee",
+        default_box=(0.28, 0.78, 0.44, 0.15),
+        vertical_box=(0.08, 0.80, 0.84, 0.10),
+    ),
+    WidgetPreset(
+        kind="disco_ball",
+        title="Disco Globe",
+        subtitle="Audio-reactive spinning mirror ball & lights",
+        badge="✦",
+        accent="#facc15",
+        default_box=(0.74, 0.02, 0.22, 0.36),
+        vertical_box=(0.64, 0.03, 0.32, 0.20),
+    ),
+    WidgetPreset(
+        kind="countdown_banner",
+        title="Event Countdown",
+        subtitle="New Year / event flip-tile timer",
+        badge="NY",
+        accent="#f59e0b",
+        default_box=(0.26, 0.05, 0.48, 0.15),
+        vertical_box=(0.06, 0.10, 0.88, 0.095),
+    ),
+    WidgetPreset(
         kind="web",
         title="Web Widget",
         subtitle="StreamElements / TikFinity / chat",
@@ -139,7 +184,88 @@ WIDGET_CATALOG: tuple[WidgetPreset, ...] = (
 )
 
 WIDGET_KINDS: tuple[str, ...] = tuple(w.kind for w in WIDGET_CATALOG)
-NATIVE_WIDGET_KINDS: tuple[str, ...] = ("social", "goal", "counter", "now_playing", "qr")
+NATIVE_WIDGET_KINDS: tuple[str, ...] = (
+    "social", "goal", "counter", "now_playing", "qr",
+    "alert_banner", "live_badge", "visualizer", "disco_ball", "countdown_banner",
+)
+
+AUDIO_REACTIVE_SOURCES: dict[str, str] = {
+    "auto": "Auto (live audio or ambient)",
+    "master": "Master mix",
+    "media": "Music player",
+    "mic": "Microphone",
+    "desktop": "Desktop audio",
+    "demo": "Ambient demo",
+}
+
+WIDGET_SHAPES: dict[str, str] = {
+    "rounded": "Rounded card",
+    "pill": "Pill / capsule",
+    "cut": "Cyber cut (chamfered)",
+    "slant": "Broadcast slant",
+    "glass": "Frosted glass",
+    "neon": "Neon glow",
+    "minimal": "Minimal / floating",
+}
+
+WIDGET_COLOR_THEMES: dict[str, dict[str, str]] = {
+    "obsidian": {
+        "label": "Obsidian Sky",
+        "color": "#ffffff",
+        "background": "#0f141de6",
+        "accent": "#38bdf8",
+        "accent2": "#0ea5e9",
+    },
+    "new_year": {
+        "label": "New Year Gold",
+        "color": "#fffbeb",
+        "background": "#120d07eb",
+        "accent": "#facc15",
+        "accent2": "#f59e0b",
+    },
+    "neon_pulse": {
+        "label": "Neon Pulse",
+        "color": "#ffffff",
+        "background": "#101018eb",
+        "accent": "#fe2c55",
+        "accent2": "#25f4ee",
+    },
+    "cyber": {
+        "label": "Cyber Magenta",
+        "color": "#fdf4ff",
+        "background": "#130a24eb",
+        "accent": "#e879f9",
+        "accent2": "#22d3ee",
+    },
+    "emerald": {
+        "label": "Emerald Mint",
+        "color": "#ecfdf5",
+        "background": "#091815eb",
+        "accent": "#34d399",
+        "accent2": "#10b981",
+    },
+    "crimson": {
+        "label": "Crimson Live",
+        "color": "#fff1f2",
+        "background": "#1a0b10eb",
+        "accent": "#f43f5e",
+        "accent2": "#fb7185",
+    },
+    "royal": {
+        "label": "Royal Violet",
+        "color": "#f5f3ff",
+        "background": "#120e24eb",
+        "accent": "#a855f7",
+        "accent2": "#6366f1",
+    },
+    "frost": {
+        "label": "Frosted Light",
+        "color": "#0f172a",
+        "background": "#f8fafce6",
+        "accent": "#2563eb",
+        "accent2": "#0ea5e9",
+    },
+}
 
 WEB_WIDGET_PRESETS: dict[str, tuple[str, str]] = {
     "Transparent chat box": (
@@ -159,6 +285,267 @@ WEB_WIDGET_PRESETS: dict[str, tuple[str, str]] = {
 
 def _font(pixels: float, family: str = "", *, bold: bool = True, italic: bool = False):
     return overlay._load_font(max(8, int(round(pixels))), family, bold=bold, italic=italic)
+
+
+def _norm_shape(value: Any, default: str = "rounded") -> str:
+    shape = str(value or default).strip().lower()
+    return shape if shape in WIDGET_SHAPES else default
+
+
+def _lerp_rgb(c1: tuple[int, int, int, int], c2: tuple[int, int, int, int], frac: float) -> tuple[int, int, int]:
+    f = max(0.0, min(1.0, float(frac)))
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * f)),
+        int(round(c1[1] + (c2[1] - c1[1]) * f)),
+        int(round(c1[2] + (c2[2] - c1[2]) * f)),
+    )
+
+
+def _bg_with_opacity(
+    bg_hex: str,
+    bg_opacity: Any = None,
+    default_rgba: tuple[int, int, int, int] = (15, 20, 29, 148),
+) -> tuple[int, int, int, int]:
+    """Parse card background color and apply explicit ``bg_opacity`` (0..100%) if set."""
+    rgba = overlay.parse_color(bg_hex, default_rgba)
+    if bg_opacity is None:
+        return rgba
+    try:
+        pct = max(0.0, min(100.0, float(bg_opacity)))
+    except (TypeError, ValueError):
+        return rgba
+    return (rgba[0], rgba[1], rgba[2], int(round(255.0 * pct / 100.0)))
+
+
+def _draw_text_crisp(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[float, float],
+    text: str,
+    *,
+    font,
+    fill: tuple[int, int, int, int],
+    soft_shadow: bool = True,
+) -> None:
+    """Draw text with a subtle drop-shadow so transparent widgets stay readable on live video."""
+    if soft_shadow and text:
+        sx, sy = xy
+        draw.text((sx + 1.5, sy + 1.5), text, font=font, fill=(0, 0, 0, min(195, fill[3])))
+    draw.text(xy, text, font=font, fill=fill)
+
+
+class _AudioReactiveState:
+    """Shared real-time audio energy & beat-kick tracker for Cava & Disco Globe widgets."""
+
+    AUDIO_STALE_S = 0.65
+
+    def __init__(self) -> None:
+        self._channels: dict[str, tuple[float, float, float]] = {}
+        self._smooth_energy: float = 0.0
+        self._avg_energy: float = 0.12
+        self._beat_kick: float = 0.0
+        self._last_sample_t: float = -1.0
+
+    def push_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        ch = (channel or "master").strip().lower()
+        self._channels[ch] = (float(peak_db), float(rms_db), time.monotonic())
+
+    @staticmethod
+    def _db_to_energy(db: float) -> float:
+        # Map -54 dB .. -2 dB smoothly to 0.0 .. 1.0 with musical perceptual curve
+        if db <= -56.0:
+            return 0.0
+        norm = max(0.0, min(1.0, (db + 54.0) / 52.0))
+        return norm ** 1.25
+
+    def sample(self, t: float, source_mode: str = "auto", reactivity: float = 1.0) -> tuple[float, float, bool]:
+        """Return ``(energy_0_1, beat_kick_0_1, is_live_audio)``."""
+        mode = (source_mode or "auto").strip().lower()
+        sens = max(0.3, min(2.5, float(reactivity)))
+        now = time.monotonic()
+
+        live_energy = -1.0
+        if mode != "demo":
+            candidates = ("media", "master", "mic", "desktop") if mode == "auto" else (mode,)
+            for ch in candidates:
+                entry = self._channels.get(ch)
+                if entry is None:
+                    continue
+                peak_db, rms_db, when = entry
+                if now - when > self.AUDIO_STALE_S:
+                    continue
+                e_peak = self._db_to_energy(peak_db)
+                e_rms = self._db_to_energy(rms_db)
+                e = max(e_peak * 0.72 + e_rms * 0.28, e_peak * 0.85)
+                if e > 0.015:
+                    live_energy = max(live_energy, min(1.0, e * sens))
+                    if mode != "auto":
+                        break
+
+        if live_energy >= 0.0:
+            is_live = True
+            target = live_energy
+        elif mode in ("auto", "demo"):
+            is_live = False
+            # Gentle musical ambient fallback when no live audio is playing
+            beat_wave = (0.5 + 0.5 * math.sin(t * 4.2)) ** 2.6
+            groove = 0.24 + 0.26 * abs(math.sin(t * 2.1)) + 0.28 * beat_wave
+            target = max(0.08, min(0.88, groove * min(1.3, sens)))
+        else:
+            is_live = True
+            target = 0.0
+
+        # Smooth fast attack / musical decay + transient beat kick
+        dt = 0.04 if self._last_sample_t < 0 else max(0.005, min(0.2, abs(t - self._last_sample_t)))
+        self._last_sample_t = t
+        if target > self._smooth_energy:
+            self._smooth_energy += (target - self._smooth_energy) * min(1.0, dt * 24.0)
+        else:
+            self._smooth_energy += (target - self._smooth_energy) * min(1.0, dt * 8.5)
+
+        delta = max(0.0, target - self._avg_energy)
+        self._avg_energy += (target - self._avg_energy) * min(1.0, dt * 2.8)
+        kick_in = min(1.0, delta * 2.8)
+        if kick_in > self._beat_kick:
+            self._beat_kick = kick_in
+        else:
+            self._beat_kick = max(0.0, self._beat_kick - dt * 3.8)
+        return max(0.0, min(1.0, self._smooth_energy)), max(0.0, min(1.0, self._beat_kick)), is_live
+
+
+def _draw_widget_card(
+    draw: ImageDraw.ImageDraw,
+    w: int,
+    h: int,
+    shape: str,
+    bg: tuple[int, int, int, int],
+    accent: tuple[int, int, int, int],
+    *,
+    accent2: tuple[int, int, int, int] | None = None,
+    pulse: float = 0.0,
+) -> tuple[int, int]:
+    """Draw a broadcast widget shell in one of ``WIDGET_SHAPES``.
+
+    Honors ``bg[3]`` (background opacity 0..255) smoothly so users can blend
+    widgets from 0% completely transparent (native to the video) up to 100%
+    solid broadcast cards. Returns ``(pad_left, pad_right)`` safe margins.
+    """
+    shape = _norm_shape(shape)
+    acc2 = accent2 or accent
+    stroke = max(1, h // 42)
+    glow_boost = max(0.0, min(1.0, float(pulse)))
+    alpha_frac = max(0.0, min(1.0, bg[3] / 255.0))
+
+    # Fully transparent (0% background opacity): float natively on the video!
+    if bg[3] <= 2:
+        if shape == "neon":
+            rad = max(8, int(h * 0.22))
+            draw.rounded_rectangle([2, 2, w - 3, h - 3], radius=rad,
+                                   outline=(*accent[:3], int(155 + 85 * glow_boost)),
+                                   width=max(2, stroke))
+            inset = max(12, int(h * 0.22))
+            return inset, inset
+        if shape == "cut":
+            chamfer = max(8, min(int(h * 0.28), w // 6))
+            draw.line([(2, chamfer + 2), (chamfer + 2, 2)], fill=(*accent[:3], 225), width=max(2, stroke + 1))
+            draw.line([(w - chamfer - 3, h - 3), (w - 3, h - chamfer - 3)],
+                      fill=(*acc2[:3], 225), width=max(2, stroke + 1))
+            inset = max(10, chamfer + 4)
+            return inset, inset
+        if shape == "slant":
+            skew = max(10, min(int(h * 0.30), w // 7))
+            stripe_w = max(5, int(h * 0.10))
+            stripe = [(skew, 2), (skew + stripe_w, 2), (2 + stripe_w, h - 3), (2, h - 3)]
+            draw.polygon(stripe, fill=(*accent[:3], 230))
+            return skew + stripe_w + 6, skew + 8
+        pad = max(8, int(h * 0.16))
+        return pad, pad
+
+    if shape == "minimal":
+        bar_h = max(3, int(h * 0.055))
+        pad = max(8, int(h * 0.16))
+        if bg[3] > 10:
+            draw.rounded_rectangle([2, 2, w - 3, h - 3], radius=max(6, int(h * 0.20)),
+                                   fill=(bg[0], bg[1], bg[2], int(bg[3] * 0.55)))
+        draw.rounded_rectangle([pad, h - bar_h - 2, w - pad, h - 2], radius=max(2, bar_h // 2),
+                               fill=(*accent[:3], int(185 + 65 * glow_boost)))
+        return pad, pad
+
+    if shape == "pill":
+        rad = max(6, h // 2)
+        border_a = int((110 + 95 * glow_boost) * max(0.35, alpha_frac))
+        draw.rounded_rectangle([2, 2, w - 3, h - 3], radius=rad,
+                               fill=bg, outline=(*accent[:3], border_a),
+                               width=max(2, stroke))
+        hl_pad = max(rad // 2, 10)
+        if w - 2 * hl_pad > 8:
+            hl_rgb = _lerp_rgb(bg, (255, 255, 255, 255), 0.28)
+            draw.line([(hl_pad, 4), (w - hl_pad, 4)], fill=(*hl_rgb, min(255, bg[3] + 35)), width=1)
+        inset = max(12, int(h * 0.34))
+        return inset, inset
+
+    if shape == "cut":
+        chamfer = max(8, min(int(h * 0.28), w // 6))
+        pts = [
+            (chamfer, 2), (w - 3, 2), (w - 3, h - chamfer - 2),
+            (w - chamfer - 3, h - 3), (2, h - 3), (2, chamfer),
+        ]
+        border_a = int((130 + 90 * glow_boost) * max(0.40, alpha_frac))
+        draw.polygon(pts, fill=bg, outline=(*accent[:3], border_a))
+        draw.line([(2, chamfer + 2), (chamfer + 2, 2)], fill=(*accent[:3], 245), width=max(2, stroke + 1))
+        draw.line([(w - chamfer - 3, h - 3), (w - 3, h - chamfer - 3)],
+                  fill=(*acc2[:3], 245), width=max(2, stroke + 1))
+        inset = max(10, chamfer + 4)
+        return inset, inset
+
+    if shape == "slant":
+        skew = max(10, min(int(h * 0.30), w // 7))
+        pts = [(skew, 2), (w - 3, 2), (w - skew - 3, h - 3), (2, h - 3)]
+        border_a = int((125 + 85 * glow_boost) * max(0.40, alpha_frac))
+        draw.polygon(pts, fill=bg, outline=(*accent[:3], border_a))
+        stripe_w = max(5, int(h * 0.11))
+        stripe = [(skew, 2), (skew + stripe_w, 2), (2 + stripe_w, h - 3), (2, h - 3)]
+        draw.polygon(stripe, fill=(*accent[:3], 245))
+        return skew + stripe_w + 6, skew + 8
+
+    if shape == "glass":
+        rad = max(8, int(h * 0.24))
+        # Soft translucent video-native glass that respects bg_opacity cleanly
+        glass_a = int(bg[3] * 0.72)
+        glass_bg = (bg[0], bg[1], bg[2], glass_a)
+        rim_a = max(48, int(135 * max(0.35, alpha_frac)))
+        draw.rounded_rectangle([2, 2, w - 3, h - 3], radius=rad,
+                               fill=glass_bg, outline=(255, 255, 255, rim_a), width=max(1, stroke))
+        # Blended upper frost sheen (never overwrites alpha with dark holes!)
+        sheen_h = max(4, int(h * 0.38))
+        sheen_rgb = _lerp_rgb(bg, (255, 255, 255, 255), 0.16)
+        draw.rounded_rectangle([4, 4, w - 5, sheen_h], radius=max(4, rad - 2),
+                               fill=(*sheen_rgb, min(230, glass_a + 18)))
+        pad = max(12, int(h * 0.24))
+        draw.line([(pad, h - 4), (w - pad, h - 4)], fill=(*accent[:3], 210), width=max(2, stroke))
+        return pad, pad
+
+    if shape == "neon":
+        rad = max(8, int(h * 0.22))
+        for expand, alpha in ((0, int(52 + 40 * glow_boost)), (2, int(115 + 70 * glow_boost))):
+            draw.rounded_rectangle([1 + expand, 1 + expand, w - 2 - expand, h - 2 - expand],
+                                   radius=max(4, rad - expand),
+                                   outline=(*accent[:3], alpha), width=max(2, stroke + 1))
+        draw.rounded_rectangle([4, 4, w - 5, h - 5], radius=max(4, rad - 3),
+                               fill=bg, outline=(*acc2[:3], 235), width=max(1, stroke))
+        inset = max(12, int(h * 0.22))
+        return inset, inset
+
+    # Default: "rounded"
+    rad = max(6, int(h * 0.24))
+    border_col = (
+        (*accent[:3], int((95 + 115 * glow_boost) * max(0.35, alpha_frac)))
+        if glow_boost > 0.05
+        else (255, 255, 255, int(75 * max(0.35, alpha_frac)))
+    )
+    draw.rounded_rectangle([1, 1, w - 2, h - 2], radius=rad,
+                           fill=bg, outline=border_col, width=stroke)
+    inset = max(10, int(h * 0.20))
+    return inset, inset
 
 
 def _draw_platform_glyph(draw: ImageDraw.ImageDraw, pid: str, x: int, y: int, size: int) -> None:
@@ -262,38 +649,45 @@ class SocialCallout:
             out = [("tiktok", "@yourhandle"), ("youtube", "@yourchannel"), ("twitch", "yourchannel")]
         return out
 
-    def _render_card(self, pid: str, handle: str, prefix: str) -> Image.Image:
+    def _render_card(self, pid: str, handle: str, prefix: str, shape: str, accent: str,
+                     bg_opacity: Any = None) -> Image.Image:
         w, h = self.width, self.height
         card = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(card)
-        rad = max(6, int(h * 0.28))
-        bg = overlay.parse_color(self._background, (15, 20, 29, 232))
-        draw.rounded_rectangle([1, 1, w - 2, h - 2], radius=rad,
-                               fill=bg, outline=(255, 255, 255, 55), width=max(1, h // 48))
-        badge_sz = max(16, int(h * 0.62))
-        bx = max(8, int(h * 0.22))
+        draw = ImageDraw.Draw(card, "RGBA")
+        bg = _bg_with_opacity(self._background, bg_opacity, (15, 20, 29, 150))
+        acc = overlay.parse_color(accent, (254, 44, 85, 255))
+        pad_l, _pad_r = _draw_widget_card(draw, w, h, shape, bg, acc)
+        badge_sz = max(16, int(h * 0.60))
+        bx = max(8, pad_l)
         by = (h - badge_sz) // 2
         _draw_platform_glyph(draw, pid, bx, by, badge_sz)
 
-        tx = bx + badge_sz + max(10, int(h * 0.22))
+        tx = bx + badge_sz + max(10, int(h * 0.20))
         fg = overlay.parse_color(self._color, (255, 255, 255, 255))
+        shadow = bg[3] < 160
         if prefix:
             f_small = _font(h * 0.22)
             f_big = _font(h * 0.36)
-            draw.text((tx, int(h * 0.14)), prefix.upper(), font=f_small, fill=(*fg[:3], 175))
-            draw.text((tx, int(h * 0.44)), handle, font=f_big, fill=fg)
+            _draw_text_crisp(draw, (tx, int(h * 0.14)), prefix.upper(), font=f_small, fill=(*fg[:3], 205), soft_shadow=shadow)
+            _draw_text_crisp(draw, (tx, int(h * 0.44)), handle, font=f_big, fill=fg, soft_shadow=shadow)
         else:
             f_big = _font(h * 0.42)
             bbox = draw.textbbox((0, 0), handle, font=f_big)
             ty = (h - (bbox[3] - bbox[1])) // 2 - bbox[1]
-            draw.text((tx, ty), handle, font=f_big, fill=fg)
+            _draw_text_crisp(draw, (tx, ty), handle, font=f_big, fill=fg, soft_shadow=shadow)
         return card
 
     def _build(self, data: dict[str, Any]) -> None:
         handles = self._normalize_handles(data)
         prefix = str(data.get("prefix", "Follow") or "").strip()
+        shape = _norm_shape(data.get("shape"), "rounded")
+        accent = str(data.get("accent") or "#FE2C55").strip()
+        bg_opacity = data.get("bg_opacity")
         self._interval = max(1.5, min(60.0, float(data.get("interval_s", 5.0) or 5.0)))
-        self._cards = [self._render_card(pid, handle, prefix) for pid, handle in handles]
+        self._cards = [
+            self._render_card(pid, handle, prefix, shape, accent, bg_opacity)
+            for pid, handle in handles
+        ]
 
     def reconfigure(self, data: dict[str, Any], color: str, background: str) -> None:
         with self._lock:
@@ -338,6 +732,8 @@ class GoalBar:
         self._target = 100.0
         self._unit = ""
         self._accent = "#22c55e"
+        self._shape = "rounded"
+        self._bg_opacity: Any = None
         self._apply_data(data or {})
         self._cached_key = ""
         self._cached: np.ndarray | None = None
@@ -354,6 +750,8 @@ class GoalBar:
             self._target = 100.0
         self._unit = str(data.get("unit") or "").strip()[:12]
         self._accent = str(data.get("accent") or "#22c55e").strip()
+        self._shape = _norm_shape(data.get("shape"), "rounded")
+        self._bg_opacity = data.get("bg_opacity")
 
     def reconfigure(self, data: dict[str, Any], color: str, background: str) -> None:
         with self._lock:
@@ -369,35 +767,46 @@ class GoalBar:
         with self._lock:
             ratio = max(0.0, min(1.0, self._current / max(1.0, self._target)))
             pulse_step = int((t * 6) % 12) if ratio >= 1.0 else 0
-            key = f"{self._title}|{self._current}|{self._target}|{self._unit}|{self._accent}|{self._color}|{self._background}|{pulse_step}"
+            sheen_step = int((t * 8) % 24) if ratio > 0.02 else 0
+            key = (
+                f"{self._title}|{self._current}|{self._target}|{self._unit}|"
+                f"{self._accent}|{self._shape}|{self._bg_opacity}|{self._color}|{self._background}|{pulse_step}|{sheen_step}"
+            )
             if key == self._cached_key and self._cached is not None:
                 return self._cached
 
             w, h = self.width, self.height
             img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(img)
-            rad = max(6, int(h * 0.22))
-            bg = overlay.parse_color(self._background, (15, 20, 29, 232))
+            draw = ImageDraw.Draw(img, "RGBA")
+            bg = _bg_with_opacity(self._background, self._bg_opacity, (15, 20, 29, 150))
             fg = overlay.parse_color(self._color, (255, 255, 255, 255))
             acc = overlay.parse_color(self._accent, (34, 197, 94, 255))
-            border_alpha = 180 if ratio >= 1.0 else 65
-            border_col = (*acc[:3], border_alpha) if ratio >= 1.0 else (255, 255, 255, 65)
-            draw.rounded_rectangle([1, 1, w - 2, h - 2], radius=rad,
-                                   fill=bg, outline=border_col, width=max(1, h // 42))
+            pulse = 0.5 + 0.5 * math.sin(pulse_step * math.pi / 6.0) if ratio >= 1.0 else 0.0
+            pad_l, pad_r = _draw_widget_card(draw, w, h, self._shape, bg, acc, pulse=pulse)
+            pad_x = max(pad_l, pad_r, int(w * 0.035))
 
-            pad_x = max(10, int(w * 0.035))
-            f_title = _font(h * 0.28)
-            f_num = _font(h * 0.28)
             pct = int(round(ratio * 100))
             unit = f" {self._unit}" if self._unit else ""
             right_txt = f"{self._fmt(self._current)} / {self._fmt(self._target)}{unit}  ({pct}%)"
-            draw.text((pad_x, int(h * 0.14)), self._title, font=f_title, fill=fg)
+            avail_txt = max(40, w - 2 * pad_x - 28)
+            font_px = h * 0.25
+            f_title = _font(font_px)
+            f_num = _font(font_px)
+            lb = draw.textbbox((0, 0), self._title, font=f_title)
             rb = draw.textbbox((0, 0), right_txt, font=f_num)
-            draw.text((w - pad_x - (rb[2] - rb[0]), int(h * 0.14)), right_txt,
-                      font=f_num, fill=(*acc[:3], 255))
+            total_tw = (lb[2] - lb[0]) + (rb[2] - rb[0])
+            if total_tw > avail_txt and total_tw > 0:
+                font_px = max(10.0, font_px * (avail_txt / total_tw))
+                f_title = _font(font_px)
+                f_num = _font(font_px)
+                rb = draw.textbbox((0, 0), right_txt, font=f_num)
+            shadow = bg[3] < 160
+            _draw_text_crisp(draw, (pad_x, int(h * 0.16)), self._title, font=f_title, fill=fg, soft_shadow=shadow)
+            _draw_text_crisp(draw, (w - pad_x - (rb[2] - rb[0]), int(h * 0.16)), right_txt,
+                             font=f_num, fill=(*acc[:3], 255), soft_shadow=shadow)
 
             bar_y0 = int(h * 0.56)
-            bar_h = max(8, int(h * 0.26))
+            bar_h = max(8, int(h * 0.25))
             bar_rad = max(3, bar_h // 2)
             draw.rounded_rectangle([pad_x, bar_y0, w - pad_x, bar_y0 + bar_h],
                                    radius=bar_rad, fill=(255, 255, 255, 36))
@@ -405,11 +814,19 @@ class GoalBar:
             if fill_w >= 4:
                 fill_col = acc
                 if ratio >= 1.0:
-                    boost = int(28 * (0.5 + 0.5 * math.sin(pulse_step * math.pi / 6.0)))
+                    boost = int(28 * pulse)
                     fill_col = (min(255, acc[0] + boost), min(255, acc[1] + boost),
                                 min(255, acc[2] + boost), 255)
                 draw.rounded_rectangle([pad_x, bar_y0, pad_x + fill_w, bar_y0 + bar_h],
                                        radius=bar_rad, fill=fill_col)
+                # Animated glossy sheen gliding across the filled bar
+                if fill_w > 24:
+                    sx = pad_x + int((sheen_step / 24.0) * (fill_w - 16))
+                    sw = min(22, fill_w // 4)
+                    sheen_rgb = _lerp_rgb(fill_col, (255, 255, 255, 255), 0.42)
+                    draw.rounded_rectangle(
+                        [sx, bar_y0 + 1, min(pad_x + fill_w - 1, sx + sw), bar_y0 + bar_h - 1],
+                        radius=max(2, bar_rad - 1), fill=(*sheen_rgb, 255))
 
             self._cached = np.asarray(img, dtype=np.uint8)
             self._cached_key = key
@@ -439,27 +856,26 @@ class CounterWidget:
         val_b = int(data.get("value_b", 0) or 0)
         acc_a = overlay.parse_color(str(data.get("accent_a") or "#38bdf8"), (56, 189, 248, 255))
         acc_b = overlay.parse_color(str(data.get("accent_b") or "#f43f5e"), (244, 63, 94, 255))
-        bg = overlay.parse_color(self._background, (15, 20, 29, 232))
+        shape = _norm_shape(data.get("shape"), "rounded")
+        bg = _bg_with_opacity(self._background, data.get("bg_opacity"), (15, 20, 29, 150))
         fg = overlay.parse_color(self._color, (255, 255, 255, 255))
 
         img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        rad = max(6, int(h * 0.22))
-        draw.rounded_rectangle([1, 1, w - 2, h - 2], radius=rad,
-                               fill=bg, outline=(255, 255, 255, 58), width=max(1, h // 42))
+        draw = ImageDraw.Draw(img, "RGBA")
+        pad_l, pad_r = _draw_widget_card(draw, w, h, shape, bg, acc_a, accent2=acc_b)
 
         if mode == "versus":
             mid = w // 2
-            # Colored side accents
-            bar = max(4, int(w * 0.022))
-            draw.rounded_rectangle([2, 6, 2 + bar, h - 7], radius=2, fill=acc_a)
-            draw.rounded_rectangle([w - 3 - bar, 6, w - 3, h - 7], radius=2, fill=acc_b)
+            if shape == "rounded":
+                bar = max(4, int(w * 0.022))
+                draw.rounded_rectangle([2, 6, 2 + bar, h - 7], radius=2, fill=acc_a)
+                draw.rounded_rectangle([w - 3 - bar, 6, w - 3, h - 7], radius=2, fill=acc_b)
             draw.line([(mid, int(h * 0.18)), (mid, int(h * 0.82))], fill=(255, 255, 255, 50), width=2)
             f_lbl = _font(h * 0.22)
-            f_val = _font(h * 0.46)
+            f_val = _font(h * 0.45)
             for cx, lbl, val, acc in (
-                (mid // 2, label_a, str(val_a), acc_a),
-                (mid + mid // 2, label_b, str(val_b), acc_b),
+                (pad_l + (mid - pad_l) // 2, label_a, str(val_a), acc_a),
+                (mid + (w - pad_r - mid) // 2, label_b, str(val_b), acc_b),
             ):
                 lb = draw.textbbox((0, 0), lbl.upper(), font=f_lbl)
                 draw.text((cx - (lb[2] - lb[0]) // 2, int(h * 0.12)),
@@ -468,17 +884,21 @@ class CounterWidget:
                 draw.text((cx - (vb[2] - vb[0]) // 2, int(h * 0.38)),
                           val, font=f_val, fill=acc)
         else:
-            pad = max(10, int(w * 0.06))
-            bar = max(4, int(w * 0.025))
-            draw.rounded_rectangle([2, 6, 2 + bar, h - 7], radius=2, fill=acc_a)
-            f_lbl = _font(h * 0.26)
-            f_val = _font(h * 0.54)
+            pad_left = max(pad_l, int(w * 0.06))
+            pad_right = max(pad_r, int(w * 0.06))
+            extra = 0
+            if shape == "rounded":
+                bar = max(4, int(w * 0.025))
+                draw.rounded_rectangle([2, 6, 2 + bar, h - 7], radius=2, fill=acc_a)
+                extra = bar
+            f_lbl = _font(h * 0.25)
+            f_val = _font(h * 0.52)
             lb = draw.textbbox((0, 0), label_a.upper(), font=f_lbl)
-            draw.text((pad + bar, (h - (lb[3] - lb[1])) // 2 - lb[1]),
+            draw.text((pad_left + extra, (h - (lb[3] - lb[1])) // 2 - lb[1]),
                       label_a.upper(), font=f_lbl, fill=(*fg[:3], 210))
             vtxt = str(val_a)
             vb = draw.textbbox((0, 0), vtxt, font=f_val)
-            draw.text((w - pad - (vb[2] - vb[0]), (h - (vb[3] - vb[1])) // 2 - vb[1]),
+            draw.text((w - pad_right - (vb[2] - vb[0]), (h - (vb[3] - vb[1])) // 2 - vb[1]),
                       vtxt, font=f_val, fill=acc_a)
         return np.asarray(img, dtype=np.uint8)
 
@@ -552,10 +972,14 @@ class NowPlayingWidget:
         self._color = color
         self._background = background
         self._fallback_track = fallback_track
+        self._music_title = ""
+        self._music_artist = ""
         self._source = "auto"
         self._manual_title = ""
         self._manual_artist = ""
         self._accent = "#a855f7"
+        self._shape = "rounded"
+        self._bg_opacity: Any = None
         self._show_bars = True
         self._mpris_title = ""
         self._mpris_artist = ""
@@ -568,6 +992,8 @@ class NowPlayingWidget:
         self._manual_title = str(data.get("title") or "").strip()
         self._manual_artist = str(data.get("artist") or "").strip()
         self._accent = str(data.get("accent") or "#a855f7").strip()
+        self._shape = _norm_shape(data.get("shape"), "rounded")
+        self._bg_opacity = data.get("bg_opacity")
         self._show_bars = bool(data.get("show_bars", True))
         if data.get("fallback_track"):
             self._fallback_track = str(data["fallback_track"])
@@ -578,6 +1004,12 @@ class NowPlayingWidget:
             self._background = background
             self._apply_data(data or {})
             self._last_poll = 0.0
+
+    def set_music_track(self, title: str, artist: str = "") -> None:
+        """Push live track metadata from AnyCam's MusicPlayer without rebuilding."""
+        with self._lock:
+            self._music_title = (title or "").strip()
+            self._music_artist = (artist or "").strip()
 
     def _start_mpris_poll_async(self) -> None:
         def _worker() -> None:
@@ -602,6 +1034,8 @@ class NowPlayingWidget:
             self._start_mpris_poll_async()
         if self._mpris_title and self._source in ("auto", "mpris"):
             return self._mpris_title, self._mpris_artist
+        if self._source in ("auto", "music") and self._music_title:
+            return self._music_title, self._music_artist or "AnyCam Music"
         if self._source in ("auto", "music") and self._fallback_track:
             return Path(self._fallback_track).stem, "AnyCam Music"
         if self._source == "mpris":
@@ -613,15 +1047,13 @@ class NowPlayingWidget:
             title, artist = self._poll_if_due()
             w, h = self.width, self.height
             img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(img)
-            rad = max(6, int(h * 0.24))
-            bg = overlay.parse_color(self._background, (15, 20, 29, 232))
+            draw = ImageDraw.Draw(img, "RGBA")
+            bg = _bg_with_opacity(self._background, self._bg_opacity, (15, 20, 29, 150))
             fg = overlay.parse_color(self._color, (255, 255, 255, 255))
             acc = overlay.parse_color(self._accent, (168, 85, 247, 255))
-            draw.rounded_rectangle([1, 1, w - 2, h - 2], radius=rad,
-                                   fill=bg, outline=(*acc[:3], 130), width=max(1, h // 44))
+            pad_l, _pad_r = _draw_widget_card(draw, w, h, self._shape, bg, acc)
 
-            tx = max(12, int(h * 0.24))
+            tx = max(12, pad_l)
             if self._show_bars:
                 box_s = max(20, int(h * 0.56))
                 by0 = (h - box_s) // 2
@@ -736,3 +1168,819 @@ class QrWidget:
     def frame(self, _t: float) -> np.ndarray:
         with self._lock:
             return self._frame
+
+
+# ----------------------------------------------------------- Celebration Alert
+class AlertBannerWidget:
+    """Animated celebration / event alert banner with spring entrance & sparkles."""
+
+    label = "Celebration alert"
+
+    def __init__(self, width: int, height: int, data: dict[str, Any] | None = None,
+                 color: str = "#fffbeb", background: str = "#120d07eb") -> None:
+        self._lock = threading.Lock()
+        self.width, self.height = max(32, int(width)), max(20, int(height))
+        self._color = color
+        self._background = background
+        self._title = "HAPPY NEW YEAR!"
+        self._subtitle = "Welcome to the Celebration Stream"
+        self._icon = "★"
+        self._shape = "cut"
+        self._bg_opacity: Any = None
+        self._accent = "#facc15"
+        self._accent2 = "#f59e0b"
+        self._sparkles = True
+        self._origin: float | None = None
+        self._apply_data(data or {})
+
+    def _apply_data(self, data: dict[str, Any]) -> None:
+        self._title = str(data.get("title") or "HAPPY NEW YEAR!").strip()
+        self._subtitle = str(data.get("subtitle") or "").strip()
+        self._icon = str(data.get("icon") or "★").strip()[:3] or "★"
+        self._shape = _norm_shape(data.get("shape"), "cut")
+        self._bg_opacity = data.get("bg_opacity")
+        self._accent = str(data.get("accent") or "#facc15").strip()
+        self._accent2 = str(data.get("accent2") or "#f59e0b").strip()
+        self._sparkles = bool(data.get("sparkles", True))
+
+    def reconfigure(self, data: dict[str, Any], color: str, background: str) -> None:
+        with self._lock:
+            self._color = color
+            self._background = background
+            self._apply_data(data or {})
+
+    def restart(self) -> None:
+        with self._lock:
+            self._origin = None
+
+    def frame(self, t: float) -> np.ndarray:
+        with self._lock:
+            if self._origin is None:
+                self._origin = float(t)
+            elapsed = max(0.0, float(t) - self._origin)
+            w, h = self.width, self.height
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img, "RGBA")
+
+            bg = _bg_with_opacity(self._background, self._bg_opacity, (18, 13, 7, 165))
+            fg = overlay.parse_color(self._color, (255, 251, 235, 255))
+            acc = overlay.parse_color(self._accent, (250, 204, 21, 255))
+            acc2 = overlay.parse_color(self._accent2, (245, 158, 11, 255))
+
+            pulse = 0.5 + 0.5 * math.sin(t * 3.8)
+            pad_l, pad_r = _draw_widget_card(draw, w, h, self._shape, bg, acc, accent2=acc2, pulse=pulse)
+
+            # Animated luminous icon medallion on the left
+            med = max(18, int(h * 0.56))
+            mx = max(10, pad_l)
+            my = (h - med) // 2
+            cx, cy = mx + med // 2, my + med // 2
+            halo_r = med * (0.54 + 0.08 * pulse)
+            draw.ellipse([cx - halo_r, cy - halo_r, cx + halo_r, cy + halo_r],
+                         fill=(*acc[:3], int(65 + 45 * pulse)))
+            draw.ellipse([mx, my, mx + med, my + med], fill=acc, outline=(255, 255, 255, 190), width=max(1, h // 48))
+            f_icon = _font(med * 0.56)
+            ib = draw.textbbox((0, 0), self._icon, font=f_icon)
+            draw.text((cx - (ib[2] - ib[0]) // 2 - ib[0], cy - (ib[3] - ib[1]) // 2 - ib[1]),
+                      self._icon, font=f_icon, fill=(15, 18, 26, 255))
+
+            # Text stack (auto-fitted to available card width so headlines never clip)
+            tx = mx + med + max(10, int(h * 0.18))
+            avail_w = max(48, w - tx - max(12, pad_r) - 10)
+            title_txt = self._title[:44]
+            if self._subtitle:
+                t_px = h * 0.30
+                f_title = _font(t_px)
+                tb = draw.textbbox((0, 0), title_txt, font=f_title)
+                if tb[2] - tb[0] > avail_w:
+                    t_px = max(12.0, t_px * (avail_w / max(1, tb[2] - tb[0])))
+                    f_title = _font(t_px)
+                s_px = h * 0.20
+                f_sub = _font(s_px, bold=False)
+                sub_txt = self._subtitle[:56]
+                sb = draw.textbbox((0, 0), sub_txt, font=f_sub)
+                if sb[2] - sb[0] > avail_w:
+                    s_px = max(10.0, s_px * (avail_w / max(1, sb[2] - sb[0])))
+                    f_sub = _font(s_px, bold=False)
+                draw.text((tx, int(h * 0.17)), title_txt, font=f_title, fill=fg)
+                draw.text((tx, int(h * 0.56)), sub_txt, font=f_sub, fill=(*acc[:3], 240))
+            else:
+                t_px = h * 0.36
+                f_title = _font(t_px)
+                tb = draw.textbbox((0, 0), title_txt, font=f_title)
+                if tb[2] - tb[0] > avail_w:
+                    t_px = max(12.0, t_px * (avail_w / max(1, tb[2] - tb[0])))
+                    f_title = _font(t_px)
+                    tb = draw.textbbox((0, 0), title_txt, font=f_title)
+                draw.text((tx, (h - (tb[3] - tb[1])) // 2 - tb[1]),
+                          title_txt, font=f_title, fill=fg)
+
+            # Animated floating sparkles & celebration burst stars on right side
+            if self._sparkles:
+                spark_x0 = max(tx + 40, int(w * 0.68))
+                spark_x1 = max(spark_x0 + 12, w - pad_r - 8)
+                for i in range(9):
+                    phase = (t * (0.9 + (i % 3) * 0.35) + i * 0.41) % 1.0
+                    sx = spark_x0 + ((i * 37) % 100) / 100.0 * (spark_x1 - spark_x0)
+                    sy = h * (0.82 - phase * 0.68) + math.sin(t * 4.0 + i) * h * 0.04
+                    fade = math.sin(phase * math.pi)
+                    sr = max(2.0, h * (0.042 + 0.025 * fade))
+                    sc = acc if i % 2 == 0 else acc2
+                    a = int(235 * fade)
+                    # Crisp 4-point diamond star
+                    pts = [(sx, sy - sr), (sx + sr * 0.42, sy), (sx, sy + sr), (sx - sr * 0.42, sy)]
+                    draw.polygon(pts, fill=(*sc[:3], a))
+                    pts_h = [(sx - sr, sy), (sx, sy - sr * 0.42), (sx + sr, sy), (sx, sy + sr * 0.42)]
+                    draw.polygon(pts_h, fill=(255, 255, 255, int(a * 0.85)))
+
+            # Crisp 0.38s spring entrance slide when shown or replayed
+            if elapsed < 0.38:
+                frac = elapsed / 0.38
+                eased = 1.0 - (1.0 - frac) ** 3
+                dy = int((1.0 - eased) * h * 0.55)
+                out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                out.paste(img, (0, dy), img)
+                return np.asarray(out, dtype=np.uint8)
+            return np.asarray(img, dtype=np.uint8)
+
+
+# ------------------------------------------------------------ Live Status Pill
+class LiveBadgeWidget:
+    """Animated LIVE / ON AIR / REC broadcast badge with pulsing radar beacon."""
+
+    label = "Live status pill"
+
+    def __init__(self, width: int, height: int, data: dict[str, Any] | None = None,
+                 color: str = "#fff1f2", background: str = "#1a0b10eb") -> None:
+        self._lock = threading.Lock()
+        self.width, self.height = max(32, int(width)), max(18, int(height))
+        self._color = color
+        self._background = background
+        self._label = "LIVE"
+        self._detail = "ON AIR"
+        self._shape = "pill"
+        self._bg_opacity: Any = None
+        self._accent = "#f43f5e"
+        self._accent2 = "#fb7185"
+        self._pulse_speed = 1.2
+        self._apply_data(data or {})
+
+    def _apply_data(self, data: dict[str, Any]) -> None:
+        self._label = str(data.get("label") or "LIVE").strip()[:16] or "LIVE"
+        self._detail = str(data.get("detail") or "").strip()[:20]
+        self._shape = _norm_shape(data.get("shape"), "pill")
+        self._bg_opacity = data.get("bg_opacity")
+        self._accent = str(data.get("accent") or "#f43f5e").strip()
+        self._accent2 = str(data.get("accent2") or "#fb7185").strip()
+        try:
+            self._pulse_speed = max(0.3, min(4.0, float(data.get("pulse_speed", 1.2) or 1.2)))
+        except (TypeError, ValueError):
+            self._pulse_speed = 1.2
+
+    def reconfigure(self, data: dict[str, Any], color: str, background: str) -> None:
+        with self._lock:
+            self._color = color
+            self._background = background
+            self._apply_data(data or {})
+
+    def frame(self, t: float) -> np.ndarray:
+        with self._lock:
+            w, h = self.width, self.height
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img, "RGBA")
+
+            bg = _bg_with_opacity(self._background, self._bg_opacity, (26, 11, 16, 165))
+            fg = overlay.parse_color(self._color, (255, 241, 242, 255))
+            acc = overlay.parse_color(self._accent, (244, 63, 94, 255))
+            acc2 = overlay.parse_color(self._accent2, (251, 113, 133, 255))
+
+            cycle = (t * self._pulse_speed) % 1.0
+            glow = 0.5 + 0.5 * math.sin(t * self._pulse_speed * math.tau)
+            pad_l, pad_r = _draw_widget_card(draw, w, h, self._shape, bg, acc, accent2=acc2, pulse=glow)
+
+            # Pulsing radar beacon dot
+            dot_r = max(4.0, h * 0.145)
+            cx = max(pad_l + int(dot_r * 1.4), int(h * 0.44))
+            cy = h * 0.5
+            ring_r = dot_r * (1.0 + cycle * 1.55)
+            ring_a = int(200 * (1.0 - cycle))
+            draw.ellipse([cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r],
+                         outline=(*acc[:3], ring_a), width=max(2, int(h * 0.04)))
+            draw.ellipse([cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r], fill=acc)
+            hi = dot_r * 0.38
+            draw.ellipse([cx - hi - 1, cy - hi - 1, cx + hi - 1, cy + hi - 1],
+                         fill=(255, 255, 255, 185))
+
+            tx = int(cx + dot_r * 2.1)
+            f_main = _font(h * 0.42)
+            mb = draw.textbbox((0, 0), self._label, font=f_main)
+            mw = mb[2] - mb[0]
+            draw.text((tx, (h - (mb[3] - mb[1])) // 2 - mb[1]),
+                      self._label, font=f_main, fill=fg)
+
+            if self._detail:
+                sep_x = tx + mw + max(8, int(h * 0.22))
+                if sep_x < w - pad_r - 24:
+                    draw.line([(sep_x, int(h * 0.25)), (sep_x, int(h * 0.75))],
+                              fill=(255, 255, 255, 72), width=max(1, h // 32))
+                    f_det = _font(h * 0.27, bold=False)
+                    db = draw.textbbox((0, 0), self._detail, font=f_det)
+                    draw.text((sep_x + max(7, int(h * 0.18)), (h - (db[3] - db[1])) // 2 - db[1]),
+                              self._detail, font=f_det, fill=(*acc2[:3], 240))
+
+            # Subtle diagonal gloss sheen sweeping across every 2.8 seconds (alpha-composited)
+            sheen_t = (t * 0.36) % 1.0
+            if sheen_t < 0.35:
+                sheen_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                sdraw = ImageDraw.Draw(sheen_layer)
+                sx = int((sheen_t / 0.35) * (w + h)) - h // 2
+                sw = max(8, int(h * 0.32))
+                poly = [(sx, 4), (sx + sw, 4), (sx + sw - h // 3, h - 5), (sx - h // 3, h - 5)]
+                sdraw.polygon(poly, fill=(255, 255, 255, 42))
+                # Clip sheen cleanly inside the card's existing silhouette
+                card_a = img.getchannel("A")
+                sheen_a = sheen_layer.getchannel("A")
+                sheen_layer.putalpha(Image.fromarray(np.minimum(np.asarray(card_a), np.asarray(sheen_a))))
+                img.alpha_composite(sheen_layer)
+            return np.asarray(img, dtype=np.uint8)
+
+
+# ----------------------------------------------------------- Wave / Cava Visualizer
+VISUALIZER_MODES: dict[str, str] = {
+    "cava": "Cava reactive bars",
+    "bars": "Spectrum bars",
+    "mirror": "Mirrored equalizer",
+    "wave": "Neon ribbon wave",
+    "rings": "Pulse rings",
+}
+
+
+class VisualizerWidget:
+    """Audio-reactive Cava-style spectrum / waveform widget with dual colors & bg opacity."""
+
+    label = "Cava visualizer"
+
+    def __init__(self, width: int, height: int, data: dict[str, Any] | None = None,
+                 color: str = "#ffffff", background: str = "#0f141d00") -> None:
+        self._lock = threading.Lock()
+        self.width, self.height = max(32, int(width)), max(24, int(height))
+        self._color = color
+        self._background = background
+        self._mode = "cava"
+        self._shape = "minimal"
+        self._bg_opacity: Any = None
+        self._accent = "#22d3ee"
+        self._accent2 = "#e879f9"
+        self._bars = 22
+        self._speed = 1.0
+        self._audio_source = "auto"
+        self._reactivity = 1.25
+        self._caption = ""
+        self._audio = _AudioReactiveState()
+        self._cava_levels: list[float] = []
+        self._cava_peaks: list[float] = []
+        self._apply_data(data or {})
+
+    def _apply_data(self, data: dict[str, Any]) -> None:
+        mode = str(data.get("mode") or "cava").strip().lower()
+        self._mode = mode if mode in VISUALIZER_MODES else "cava"
+        self._shape = _norm_shape(data.get("shape"), "minimal")
+        self._bg_opacity = data.get("bg_opacity")
+        self._accent = str(data.get("accent") or "#22d3ee").strip()
+        self._accent2 = str(data.get("accent2") or "#e879f9").strip()
+        try:
+            self._bars = max(8, min(40, int(data.get("bars", 22) or 22)))
+        except (TypeError, ValueError):
+            self._bars = 22
+        try:
+            self._speed = max(0.3, min(3.0, float(data.get("speed", 1.0) or 1.0)))
+        except (TypeError, ValueError):
+            self._speed = 1.0
+        src = str(data.get("audio_source") or "auto").strip().lower()
+        self._audio_source = src if src in AUDIO_REACTIVE_SOURCES else "auto"
+        try:
+            self._reactivity = max(0.3, min(2.5, float(data.get("reactivity", 1.25) or 1.25)))
+        except (TypeError, ValueError):
+            self._reactivity = 1.25
+        self._caption = str(data.get("caption") or "").strip()[:36]
+
+    def reconfigure(self, data: dict[str, Any], color: str, background: str) -> None:
+        with self._lock:
+            self._color = color
+            self._background = background
+            self._apply_data(data or {})
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        """Feed live audio meter levels from the engine so bars react to music/mic."""
+        with self._lock:
+            self._audio.push_level(channel, peak_db, rms_db)
+
+    def _band_target(self, idx: int, total: int, t: float, energy: float, kick: float, is_live: bool) -> float:
+        x = idx / max(1, total - 1)
+        tt = t * self._speed
+        # Musical bass-heavy to treble frequency contour (Cava signature arc)
+        arch = 0.55 + 0.45 * math.sin(x * math.pi)
+        bass_boost = (1.0 - x) ** 1.6 * kick * 0.48
+        ripple = (
+            0.46 * abs(math.sin(tt * (3.1 + 1.8 * energy) + idx * 0.58))
+            + 0.34 * abs(math.cos(tt * (5.2 + 2.2 * energy) - idx * 0.91))
+            + 0.20 * abs(math.sin(tt * (8.4 + 2.5 * energy) + idx * 1.45))
+        )
+        if is_live:
+            val = energy * (0.35 + 0.78 * ripple) * arch + bass_boost
+            return max(0.04, min(0.98, val))
+        return max(0.08, min(0.98, (0.18 + 0.82 * energy) * ripple * arch + bass_boost * 0.5))
+
+    def _cava_step(self, n: int, t: float, energy: float, kick: float, is_live: bool) -> tuple[list[float], list[float]]:
+        if len(self._cava_levels) != n:
+            self._cava_levels = [0.08] * n
+            self._cava_peaks = [0.10] * n
+        for i in range(n):
+            target = self._band_target(i, n, t, energy, kick, is_live)
+            cur = self._cava_levels[i]
+            # Cava-style snappy rise and silky gravity decay
+            cur = cur + (target - cur) * (0.62 if target > cur else 0.28)
+            self._cava_levels[i] = cur
+            pk = self._cava_peaks[i]
+            self._cava_peaks[i] = max(cur, max(0.04, pk - 0.032))
+        return self._cava_levels, self._cava_peaks
+
+    def frame(self, t: float) -> np.ndarray:
+        with self._lock:
+            w, h = self.width, self.height
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img, "RGBA")
+
+            bg = _bg_with_opacity(self._background, self._bg_opacity, (15, 20, 29, 0))
+            fg = overlay.parse_color(self._color, (255, 255, 255, 255))
+            acc = overlay.parse_color(self._accent, (34, 211, 238, 255))
+            acc2 = overlay.parse_color(self._accent2, (232, 121, 249, 255))
+
+            energy, kick, is_live = self._audio.sample(t, self._audio_source, self._reactivity)
+            pulse = min(1.0, energy * 0.7 + kick * 0.6)
+            pad_l, pad_r = _draw_widget_card(draw, w, h, self._shape, bg, acc, accent2=acc2, pulse=pulse)
+
+            top_y = int(h * (0.26 if self._caption else 0.12))
+            bot_y = int(h * 0.88)
+            usable_h = max(8, bot_y - top_y)
+            x0 = max(8, pad_l)
+            x1 = max(x0 + 20, w - max(8, pad_r))
+            usable_w = x1 - x0
+
+            if self._caption:
+                f_cap = _font(h * 0.17)
+                _draw_text_crisp(draw, (x0, int(h * 0.06)), self._caption.upper(),
+                                 font=f_cap, fill=(*fg[:3], 225), soft_shadow=bg[3] < 160)
+
+            if self._mode in ("cava", "bars"):
+                n = self._bars
+                slot = usable_w / n
+                bw = max(3, int(slot * (0.72 if self._mode == "cava" else 0.66)))
+                rad = max(2, bw // (2 if self._mode == "cava" else 3))
+                levels, peaks = self._cava_step(n, t, energy, kick, is_live)
+                for i in range(n):
+                    lvl = levels[i]
+                    bh = max(3, int(usable_h * lvl))
+                    bx = int(x0 + i * slot + (slot - bw) * 0.5)
+                    col = _lerp_rgb(acc, acc2, i / max(1, n - 1))
+                    if self._mode == "cava" and bh >= 10:
+                        # Subtle vertical brightness gradient (brighter crown on loud bars)
+                        mid_y = bot_y - bh // 2
+                        top_col = _lerp_rgb((*col, 255), (255, 255, 255, 255), 0.25 + 0.25 * kick)
+                        draw.rounded_rectangle([bx, bot_y - bh, bx + bw, bot_y], radius=rad, fill=(*col, 238))
+                        draw.rounded_rectangle([bx, bot_y - bh, bx + bw, mid_y], radius=rad, fill=(*top_col, 245))
+                    else:
+                        draw.rounded_rectangle([bx, bot_y - bh, bx + bw, bot_y], radius=rad, fill=(*col, 240))
+                    # Gravity-falling Cava peak cap
+                    py = bot_y - int(usable_h * min(1.0, peaks[i] + 0.04))
+                    cap_h = max(2, min(4, int(h * 0.028)))
+                    draw.rounded_rectangle([bx, max(top_y, py - cap_h), bx + bw, max(top_y + 2, py)],
+                                           radius=1, fill=(255, 255, 255, 235))
+            elif self._mode == "mirror":
+                n = self._bars
+                slot = usable_w / n
+                bw = max(3, int(slot * 0.66))
+                mid_y = (top_y + bot_y) // 2
+                half_max = max(4, usable_h // 2)
+                levels, _peaks = self._cava_step(n, t, energy, kick, is_live)
+                for i in range(n):
+                    lvl = levels[i]
+                    hh = max(3, int(half_max * lvl))
+                    bx = int(x0 + i * slot + (slot - bw) * 0.5)
+                    col = _lerp_rgb(acc, acc2, abs(i / max(1, n - 1) * 2.0 - 1.0))
+                    draw.rounded_rectangle([bx, mid_y - hh, bx + bw, mid_y + hh],
+                                           radius=max(2, bw // 2), fill=(*col, 240))
+            elif self._mode == "wave":
+                mid_y = (top_y + bot_y) * 0.5
+                steps = 44
+                tt = t * self._speed
+                amp_boost = 0.45 + 0.85 * energy + 0.35 * kick
+                for phase, amp_s, col, lw_s in (
+                    (0.0, 0.38, acc, 0.045),
+                    (1.3, 0.29, acc2, 0.036),
+                    (2.6, 0.19, (255, 255, 255, 225), 0.022),
+                ):
+                    pts = []
+                    for s in range(steps + 1):
+                        frac = s / steps
+                        px = x0 + frac * usable_w
+                        env = math.sin(frac * math.pi)
+                        wy = (
+                            math.sin(frac * math.tau * 2.2 + tt * 4.2 + phase) * 0.65
+                            + math.cos(frac * math.tau * 4.1 - tt * 6.0 + phase) * 0.35
+                        )
+                        pts.append((px, mid_y + wy * usable_h * amp_s * amp_boost * env))
+                    draw.line(pts, fill=(col[0], col[1], col[2], 235), width=max(2, int(h * lw_s)))
+            else:  # "rings"
+                cx = (x0 + x1) * 0.5
+                cy = (top_y + bot_y) * 0.5
+                max_r = min(usable_w, usable_h) * 0.48
+                rings = 6
+                levels, _peaks = self._cava_step(rings, t, energy, kick, is_live)
+                for i in range(rings):
+                    lvl = levels[i]
+                    r = max(4.0, max_r * ((i + 1) / rings) * (0.64 + 0.36 * lvl + 0.08 * kick))
+                    col = _lerp_rgb(acc, acc2, i / max(1, rings - 1))
+                    draw.ellipse([cx - r, cy - r, cx + r, cy + r],
+                                 outline=(*col, int(240 - i * 24)), width=max(2, int(h * 0.032)))
+            return np.asarray(img, dtype=np.uint8)
+
+
+# ------------------------------------------------------- Audio-Reactive Disco Globe
+class DiscoBallWidget:
+    """Audio-reactive spinning 3D mirror disco globe with pulsing volumetric light rays."""
+
+    label = "Disco globe"
+
+    def __init__(self, width: int, height: int, data: dict[str, Any] | None = None,
+                 color: str = "#ffffff", background: str = "#0f141d00") -> None:
+        self._lock = threading.Lock()
+        self.width, self.height = max(48, int(width)), max(48, int(height))
+        self._color = color
+        self._background = background
+        self._shape = "minimal"
+        self._bg_opacity: Any = 0
+        self._accent = "#22d3ee"
+        self._accent2 = "#f43f5e"
+        self._audio_source = "auto"
+        self._reactivity = 1.3
+        self._spin_speed = 1.0
+        self._light_rays = True
+        self._audio = _AudioReactiveState()
+        self._spin_phase = 0.0
+        self._last_t = -1.0
+        self._apply_data(data or {})
+
+    def _apply_data(self, data: dict[str, Any]) -> None:
+        self._shape = _norm_shape(data.get("shape"), "minimal")
+        self._bg_opacity = data.get("bg_opacity", 0)
+        self._accent = str(data.get("accent") or "#22d3ee").strip()
+        self._accent2 = str(data.get("accent2") or "#f43f5e").strip()
+        src = str(data.get("audio_source") or "auto").strip().lower()
+        self._audio_source = src if src in AUDIO_REACTIVE_SOURCES else "auto"
+        try:
+            self._reactivity = max(0.3, min(2.5, float(data.get("reactivity", 1.3) or 1.3)))
+        except (TypeError, ValueError):
+            self._reactivity = 1.3
+        try:
+            self._spin_speed = max(0.2, min(3.0, float(data.get("spin_speed", 1.0) or 1.0)))
+        except (TypeError, ValueError):
+            self._spin_speed = 1.0
+        self._light_rays = bool(data.get("light_rays", True))
+
+    def reconfigure(self, data: dict[str, Any], color: str, background: str) -> None:
+        with self._lock:
+            self._color = color
+            self._background = background
+            self._apply_data(data or {})
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        """Feed live audio meter levels from the engine so lights & glints pulse to music."""
+        with self._lock:
+            self._audio.push_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        with self._lock:
+            w, h = self.width, self.height
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+
+            bg = _bg_with_opacity(self._background, self._bg_opacity, (15, 20, 29, 0))
+            acc = overlay.parse_color(self._accent, (34, 211, 238, 255))
+            acc2 = overlay.parse_color(self._accent2, (244, 63, 94, 255))
+            gold = (255, 224, 110, 255)
+
+            energy, kick, _is_live = self._audio.sample(t, self._audio_source, self._reactivity)
+            pulse = min(1.0, energy * 0.65 + kick * 0.65)
+
+            # Optional card shell (completely transparent by default so globe floats over video!)
+            if bg[3] > 2 or self._shape in ("neon", "cut"):
+                _draw_widget_card(draw, w, h, self._shape, bg, acc, accent2=acc2, pulse=pulse)
+
+            # Advance spin smoothly + brief beat acceleration kick
+            dt = 0.04 if self._last_t < 0 else max(0.0, min(0.15, abs(t - self._last_t)))
+            self._last_t = t
+            self._spin_phase += dt * (self._spin_speed * 0.95 + kick * 0.75)
+            spin = self._spin_phase
+
+            # Globe geometry: hanging near upper-center so rays fan wide around it
+            side = min(w, h)
+            rad = max(14.0, side * (0.275 + 0.022 * kick))
+            cx = w * 0.5
+            cy = max(rad + h * 0.14, h * 0.44)
+
+            # 1. Soft radial aura + volumetric reactive light rays (layered & blended cleanly!)
+            if self._light_rays:
+                halo_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                hdraw = ImageDraw.Draw(halo_layer)
+                halo_col = _lerp_rgb(acc, acc2, 0.5 + 0.5 * math.sin(t * 2.0))
+                # Soft feathered radial glow behind globe (outer -> inner, no hard circle edge!)
+                for mult, alpha_s in ((1.62, 16), (1.38, 28), (1.18, 44)):
+                    hr = rad * (mult + 0.12 * pulse)
+                    hdraw.ellipse([cx - hr, cy - hr, cx + hr, cy + hr],
+                                  fill=(*halo_col, int(alpha_s * (0.65 + 0.75 * pulse))))
+                img.alpha_composite(halo_layer)
+
+                rays_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                rdraw = ImageDraw.Draw(rays_layer)
+                ray_palette = (acc[:3], acc2[:3], gold[:3], (192, 132, 252))
+                n_rays = 10
+                max_len = min(w, h) * (0.44 + 0.16 * energy + 0.10 * kick)
+                for i in range(n_rays):
+                    ang = spin * (0.65 if i % 2 == 0 else -0.45) + i * (math.tau / n_rays)
+                    spread = 0.052 + 0.035 * energy + 0.024 * kick
+                    col = ray_palette[i % len(ray_palette)]
+                    rlen = max_len * (0.76 + 0.24 * abs(math.sin(t * 2.8 + i * 1.3)))
+                    x1 = cx + math.cos(ang - spread) * rlen
+                    y1 = cy + math.sin(ang - spread) * rlen
+                    x2 = cx + math.cos(ang + spread) * rlen
+                    y2 = cy + math.sin(ang + spread) * rlen
+                    xm = cx + math.cos(ang) * rlen * 0.90
+                    ym = cy + math.sin(ang) * rlen * 0.90
+                    ra = int(28 + 46 * energy + 34 * kick)
+                    rdraw.polygon([(cx, cy), (x1, y1), (x2, y2)], fill=(col[0], col[1], col[2], min(130, ra)))
+                    rdraw.line([(cx, cy), (xm, ym)],
+                               fill=(255, 255, 255, min(185, int(ra * 1.35))), width=max(1, int(side * 0.006)))
+                img.alpha_composite(rays_layer)
+                draw = ImageDraw.Draw(img)
+
+            # 2. Hanging silver ceiling stem & cap
+            stem_w = max(2, int(side * 0.018))
+            draw.line([(cx, 0), (cx, cy - rad + 2)], fill=(215, 224, 236, 220), width=stem_w)
+            cap_w = rad * 0.28
+            cap_h = max(3.0, rad * 0.12)
+            draw.rounded_rectangle(
+                [cx - cap_w, cy - rad - cap_h * 0.5, cx + cap_w, cy - rad + cap_h * 0.6],
+                radius=max(2, int(cap_h * 0.4)),
+                fill=(185, 198, 214, 245), outline=(255, 255, 255, 200), width=1,
+            )
+
+            # 3. Dark metallic sphere core
+            draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad],
+                         fill=(26, 30, 42, 250), outline=(225, 235, 248, 175), width=max(1, int(side * 0.01)))
+
+            # 4. 3D spherical mirror tile mosaic with dual-color reactive specular reflections
+            lat_bands = 9
+            lon_slices = 18
+            # Rotating light directions for dynamic shimmer
+            l1x, l1y, l1z = math.cos(t * 1.4) * 0.65, -0.45, 0.62
+            l2x, l2y, l2z = -math.cos(t * 1.1) * 0.65, 0.35, 0.66
+            bright_glints: list[tuple[float, float, tuple[int, int, int], float]] = []
+
+            for b in range(lat_bands):
+                lat0 = -math.pi * 0.44 + (b / lat_bands) * (math.pi * 0.88)
+                lat1 = -math.pi * 0.44 + ((b + 1) / lat_bands) * (math.pi * 0.88)
+                lat_m = 0.5 * (lat0 + lat1)
+                clat_m = math.cos(lat_m)
+                slat_m = math.sin(lat_m)
+                # Slightly fewer tiles near poles for crisp square mirror facets
+                cols_n = max(8, int(round(lon_slices * max(0.35, clat_m))))
+                dlon = math.tau / cols_n
+                for c in range(cols_n):
+                    lon0 = spin + c * dlon + (b % 2) * (dlon * 0.5)
+                    lon1 = lon0 + dlon * 0.86
+                    lon_m = 0.5 * (lon0 + lon1)
+                    nz = clat_m * math.cos(lon_m)
+                    if nz <= 0.08:
+                        continue
+                    nx = clat_m * math.sin(lon_m)
+                    ny = slat_m
+
+                    # Project 4 corners of this curved mirror tile onto 2D disc
+                    lat_a = lat0 + (lat1 - lat0) * 0.08
+                    lat_b = lat1 - (lat1 - lat0) * 0.08
+                    pts = []
+                    for lt, ln in ((lat_a, lon0), (lat_a, lon1), (lat_b, lon1), (lat_b, lon0)):
+                        px = cx + rad * math.cos(lt) * math.sin(ln)
+                        py = cy + rad * math.sin(lt)
+                        pts.append((px, py))
+
+                    # Base chrome shading + colored spotlight reflections + white specular flash
+                    base_lum = 48 + int(95 * (nz ** 0.75))
+                    dot1 = max(0.0, nx * l1x + ny * l1y + nz * l1z)
+                    dot2 = max(0.0, nx * l2x + ny * l2y + nz * l2z)
+                    spec1 = (dot1 ** 3.2) * (0.55 + 0.85 * energy + 0.55 * kick)
+                    spec2 = (dot2 ** 3.2) * (0.55 + 0.85 * energy + 0.55 * kick)
+                    hot = (max(dot1, dot2) ** 7.0) * (0.4 + 0.9 * pulse)
+
+                    # Deterministic mirror sparkle per tile
+                    tw = abs(math.sin(spin * 3.0 + b * 4.1 + c * 2.7))
+                    spark = 0.55 * pulse if tw > 0.92 else 0.0
+
+                    r_c = min(255, int(base_lum + acc[0] * spec1 + acc2[0] * spec2 + 255 * (hot + spark)))
+                    g_c = min(255, int(base_lum + acc[1] * spec1 + acc2[1] * spec2 + 255 * (hot + spark)))
+                    b_c = min(255, int(base_lum + 8 + acc[2] * spec1 + acc2[2] * spec2 + 255 * (hot + spark)))
+                    draw.polygon(pts, fill=(r_c, g_c, b_c, 250))
+
+                    if hot + spark > 0.62 and len(bright_glints) < 7:
+                        gx = cx + rad * nx
+                        gy = cy + rad * ny
+                        bright_glints.append((gx, gy, (r_c, g_c, b_c), min(1.0, hot + spark)))
+
+            # 5. Crisp 4-point star glints on brightest mirror facets & orbiting disco spots
+            glint_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            gdraw = ImageDraw.Draw(glint_layer)
+            for gx, gy, gcol, intensity in bright_glints:
+                sr = max(3.5, rad * (0.09 + 0.11 * intensity + 0.08 * kick))
+                a = int(220 * min(1.0, intensity))
+                gdraw.polygon([(gx, gy - sr), (gx + sr * 0.20, gy), (gx, gy + sr), (gx - sr * 0.20, gy)],
+                              fill=(255, 255, 255, a))
+                gdraw.polygon([(gx - sr, gy), (gx, gy - sr * 0.20), (gx + sr, gy), (gx, gy + sr * 0.20)],
+                              fill=(255, 255, 255, a))
+                gdraw.ellipse([gx - sr * 0.22, gy - sr * 0.22, gx + sr * 0.22, gy + sr * 0.22],
+                              fill=(gcol[0], gcol[1], gcol[2], min(220, a)))
+
+            # Dancing colored light spots orbiting outside the globe on music energy
+            for s in range(10):
+                ang = spin * (0.9 if s % 2 == 0 else -0.7) + s * (math.tau / 10.0)
+                dist = rad * (1.28 + 0.42 * ((s * 0.37 + t * 0.4) % 1.0) + 0.22 * energy)
+                sx = cx + math.cos(ang) * dist
+                sy = cy + math.sin(ang) * dist
+                if not (4 <= sx <= w - 4 and 4 <= sy <= h - 4):
+                    continue
+                tw = 0.4 + 0.6 * abs(math.sin(t * 5.0 + s * 1.7))
+                sr = max(2.2, side * (0.016 + 0.018 * energy + 0.012 * kick) * tw)
+                scol = acc[:3] if s % 3 == 0 else (acc2[:3] if s % 3 == 1 else gold[:3])
+                gdraw.ellipse([sx - sr, sy - sr, sx + sr, sy + sr],
+                              fill=(scol[0], scol[1], scol[2], int((140 + 100 * pulse) * tw)))
+
+            img.alpha_composite(glint_layer)
+            return np.asarray(img, dtype=np.uint8)
+
+
+# ----------------------------------------------------------- Event Countdown
+class EventCountdownWidget:
+    """Animated New Year / Event countdown banner with flip-style tiles & celebration burst."""
+
+    label = "Event countdown"
+
+    def __init__(self, width: int, height: int, data: dict[str, Any] | None = None,
+                 color: str = "#fffbeb", background: str = "#120d07eb") -> None:
+        self._lock = threading.Lock()
+        self.width, self.height = max(48, int(width)), max(28, int(height))
+        self._color = color
+        self._background = background
+        self._title = "NEW YEAR COUNTDOWN"
+        self._duration = 300.0
+        self._finish_text = "HAPPY NEW YEAR!"
+        self._shape = "neon"
+        self._bg_opacity: Any = None
+        self._accent = "#facc15"
+        self._accent2 = "#f59e0b"
+        self._origin: float | None = None
+        self._last_t = 0.0
+        self._paused = False
+        self._paused_at = 0.0
+        self._apply_data(data or {})
+
+    def _apply_data(self, data: dict[str, Any]) -> None:
+        self._title = str(data.get("title") or "NEW YEAR COUNTDOWN").strip()[:40]
+        try:
+            dur = float(data.get("duration_s", 300) or 300)
+        except (TypeError, ValueError):
+            dur = 300.0
+        self._duration = max(0.0, min(86400.0 * 9, dur))
+        self._finish_text = str(data.get("finish_text") or "HAPPY NEW YEAR!").strip()[:40]
+        self._shape = _norm_shape(data.get("shape"), "neon")
+        self._bg_opacity = data.get("bg_opacity")
+        self._accent = str(data.get("accent") or "#facc15").strip()
+        self._accent2 = str(data.get("accent2") or "#f59e0b").strip()
+
+    def reconfigure(self, data: dict[str, Any], color: str, background: str) -> None:
+        with self._lock:
+            old_dur = self._duration
+            self._color = color
+            self._background = background
+            self._apply_data(data or {})
+            if abs(self._duration - old_dur) > 0.5:
+                self._origin = None
+                self._paused = False
+
+    def restart(self) -> None:
+        with self._lock:
+            self._origin = None
+            self._paused = False
+            self._paused_at = 0.0
+
+    def toggle_pause(self) -> bool:
+        with self._lock:
+            if self._paused:
+                self._paused = False
+                self._origin = self._last_t - self._paused_at
+            else:
+                self._paused = True
+                self._paused_at = max(0.0, self._last_t - (self._origin or self._last_t))
+            return self._paused
+
+    def add_seconds(self, delta: float) -> None:
+        with self._lock:
+            self._duration = max(0.0, self._duration + float(delta))
+
+    def frame(self, t: float) -> np.ndarray:
+        with self._lock:
+            self._last_t = float(t)
+            if self._origin is None:
+                self._origin = float(t)
+            elapsed = self._paused_at if self._paused else max(0.0, float(t) - self._origin)
+            remaining = max(0.0, self._duration - elapsed)
+            finished = remaining <= 0.05
+
+            w, h = self.width, self.height
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img, "RGBA")
+
+            bg = _bg_with_opacity(self._background, self._bg_opacity, (18, 13, 7, 165))
+            fg = overlay.parse_color(self._color, (255, 251, 235, 255))
+            acc = overlay.parse_color(self._accent, (250, 204, 21, 255))
+            acc2 = overlay.parse_color(self._accent2, (245, 158, 11, 255))
+
+            pulse = 0.5 + 0.5 * math.sin(t * (7.0 if finished else 3.0))
+            pad_l, pad_r = _draw_widget_card(draw, w, h, self._shape, bg, acc, accent2=acc2, pulse=pulse)
+
+            # Event title eyebrow at top center
+            f_title = _font(h * 0.17)
+            tb = draw.textbbox((0, 0), self._title.upper(), font=f_title)
+            draw.text(((w - (tb[2] - tb[0])) // 2, int(h * 0.10)),
+                      self._title.upper(), font=f_title, fill=(*acc[:3], 245))
+
+            if finished:
+                f_fin = _font(h * 0.36)
+                fb = draw.textbbox((0, 0), self._finish_text, font=f_fin)
+                draw.text(((w - (fb[2] - fb[0])) // 2 - fb[0], int(h * 0.42)),
+                          self._finish_text, font=f_fin, fill=fg)
+                # Celebratory firework-style sparkles around the finished banner!
+                for i in range(14):
+                    ang = i / 14.0 * math.tau + t * 1.4
+                    rad = min(w, h) * (0.28 + 0.16 * ((t * 1.5 + i * 0.2) % 1.0))
+                    sx = w * 0.5 + math.cos(ang) * rad * 1.45
+                    sy = h * 0.55 + math.sin(ang) * rad * 0.55
+                    sr = max(2.5, h * 0.045)
+                    col = acc if i % 2 == 0 else acc2
+                    draw.polygon([(sx, sy - sr), (sx + sr * 0.4, sy), (sx, sy + sr), (sx - sr * 0.4, sy)],
+                                 fill=(*col[:3], 235))
+            else:
+                total_sec = int(math.ceil(remaining))
+                hours, rem = divmod(total_sec, 3600)
+                mins, secs = divmod(rem, 60)
+                if hours > 0:
+                    groups = [(f"{hours:02d}", "HRS"), (f"{mins:02d}", "MIN"), (f"{secs:02d}", "SEC")]
+                else:
+                    groups = [(f"{mins:02d}", "MIN"), (f"{secs:02d}", "SEC")]
+
+                n = len(groups)
+                avail_w = max(40, w - pad_l - pad_r - 12)
+                tile_w = min(int(h * 0.72), int(avail_w / (n * 1.32)))
+                gap = max(10, int(tile_w * 0.32))
+                total_w = n * tile_w + (n - 1) * gap
+                start_x = (w - total_w) // 2
+                tile_y0 = int(h * 0.32)
+                tile_h = int(h * 0.54)
+                f_dig = _font(tile_h * 0.62)
+                f_unit = _font(h * 0.12, bold=False)
+
+                for i, (digits, unit) in enumerate(groups):
+                    tx = start_x + i * (tile_w + gap)
+                    draw.rounded_rectangle([tx, tile_y0, tx + tile_w, tile_y0 + tile_h],
+                                           radius=max(4, tile_h // 6),
+                                           fill=(255, 255, 255, 22), outline=(*acc[:3], 155), width=max(1, h // 48))
+                    # Flip-clock center split hairline
+                    mid_tile = tile_y0 + tile_h // 2
+                    draw.line([(tx + 2, mid_tile), (tx + tile_w - 2, mid_tile)],
+                              fill=(0, 0, 0, 110), width=1)
+                    db = draw.textbbox((0, 0), digits, font=f_dig)
+                    draw.text((tx + (tile_w - (db[2] - db[0])) // 2 - db[0],
+                               tile_y0 + (tile_h - (db[3] - db[1])) // 2 - db[1] - int(tile_h * 0.06)),
+                              digits, font=f_dig, fill=fg)
+                    ub = draw.textbbox((0, 0), unit, font=f_unit)
+                    draw.text((tx + (tile_w - (ub[2] - ub[0])) // 2, tile_y0 + tile_h - int(h * 0.14)),
+                              unit, font=f_unit, fill=(*acc2[:3], 220))
+                    # Blinking colon separator between tiles
+                    if i < n - 1:
+                        col_a = 240 if int(t * 2) % 2 == 0 else 80
+                        cx = tx + tile_w + gap // 2
+                        cr = max(2, int(h * 0.028))
+                        for dy in (-tile_h * 0.16, tile_h * 0.16):
+                            draw.ellipse([cx - cr, mid_tile + dy - cr, cx + cr, mid_tile + dy + cr],
+                                         fill=(*acc[:3], col_a))
+
+            return np.asarray(img, dtype=np.uint8)

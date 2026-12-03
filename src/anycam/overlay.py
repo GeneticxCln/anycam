@@ -320,14 +320,29 @@ def render_text_image(
     radius = max(4, int(min(width, height) * 0.18))
 
     if st == "badge":
-        draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=bg)
+        if bg[3] > 0:
+            draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=bg)
     elif st == "glass":
-        glass_bg = (bg[0], bg[1], bg[2], min(150, max(70, bg[3])))
-        draw.rounded_rectangle([1, 1, width - 2, height - 2], radius=radius,
-                               fill=glass_bg, outline=(255, 255, 255, 95), width=max(1, min(3, height // 36)))
-        # Subtle top glass sheen
-        draw.rounded_rectangle([3, 2, width - 4, max(4, height // 3)], radius=max(2, radius - 2),
-                               fill=(255, 255, 255, 26))
+        if bg[3] > 0:
+            glass_a = max(1, int(round(bg[3] * 0.72)))
+            border_a = min(95, max(12, int(round(bg[3] * 0.45))))
+            draw.rounded_rectangle(
+                [1, 1, width - 2, height - 2], radius=radius,
+                fill=(bg[0], bg[1], bg[2], glass_a),
+                outline=(255, 255, 255, border_a),
+                width=max(1, min(3, height // 36)),
+            )
+            # Subtle top glass sheen (alpha-composited so it never punches alpha holes)
+            sheen_a = int(round(26 * (bg[3] / 255.0)))
+            if sheen_a > 0:
+                sheen = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+                ImageDraw.Draw(sheen).rounded_rectangle(
+                    [3, 2, width - 4, max(4, height // 3)],
+                    radius=max(2, radius - 2),
+                    fill=(255, 255, 255, sheen_a),
+                )
+                image.alpha_composite(sheen)
+                draw = ImageDraw.Draw(image)
     elif st == "neon":
         glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         gdraw = ImageDraw.Draw(glow)
@@ -337,28 +352,32 @@ def render_text_image(
         glow = glow.filter(ImageFilter.GaussianBlur(max(2.0, min(8.0, height / 16.0))))
         image.alpha_composite(glow)
         draw = ImageDraw.Draw(image)
+        neon_fill = (bg[0], bg[1], bg[2], bg[3]) if bg[3] > 0 else None
         draw.rounded_rectangle([4, 4, width - 5, height - 5], radius=radius,
-                               fill=(10, 14, 22, 205), outline=neon_col, width=2)
+                               fill=neon_fill, outline=neon_col, width=2)
     elif st == "gradient":
-        grad = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        gdraw = ImageDraw.Draw(grad)
-        c1 = (bg[0], bg[1], bg[2], max(210, bg[3]))
-        c2 = (min(255, bg[0] + 48), min(255, bg[1] + 24), min(255, bg[2] + 64), max(220, bg[3]))
-        for x_col in range(width):
-            frac = x_col / max(1, width - 1)
-            col = tuple(int(c1[i] * (1.0 - frac) + c2[i] * frac) for i in range(4))
-            gdraw.line([(x_col, 0), (x_col, height)], fill=col)
-        mask = Image.new("L", (width, height), 0)
-        ImageDraw.Draw(mask).rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=255)
-        image.paste(grad, (0, 0), mask)
-        draw = ImageDraw.Draw(image)
+        if bg[3] > 0:
+            grad = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            gdraw = ImageDraw.Draw(grad)
+            c1 = (bg[0], bg[1], bg[2], bg[3])
+            c2 = (min(255, bg[0] + 48), min(255, bg[1] + 24), min(255, bg[2] + 64), bg[3])
+            for x_col in range(width):
+                frac = x_col / max(1, width - 1)
+                col = tuple(int(c1[i] * (1.0 - frac) + c2[i] * frac) for i in range(4))
+                gdraw.line([(x_col, 0), (x_col, height)], fill=col)
+            mask = Image.new("L", (width, height), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=255)
+            image.paste(grad, (0, 0), mask)
+            draw = ImageDraw.Draw(image)
     elif st == "ribbon":
-        draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=max(4, radius // 2), fill=bg)
+        if bg[3] > 0:
+            draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=max(4, radius // 2), fill=bg)
         bar_w = max(5, int(width * 0.022))
         accent_bar = (fg[0], fg[1], fg[2], 255) if fg != (255, 255, 255, 255) else (56, 189, 248, 255)
         draw.rounded_rectangle([0, 0, bar_w, height - 1], radius=max(2, bar_w // 2), fill=accent_bar)
     elif st == "caption":
-        draw.rectangle([0, 0, width - 1, height - 1], fill=(8, 10, 14, 225))
+        if bg[3] > 0:
+            draw.rectangle([0, 0, width - 1, height - 1], fill=(bg[0], bg[1], bg[2], bg[3]))
         draw.rectangle([0, height - max(2, height // 24), width - 1, height - 1],
                        fill=(56, 189, 248, 235))
 

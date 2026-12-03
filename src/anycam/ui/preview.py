@@ -906,10 +906,9 @@ class PreviewWidget(QWidget):
             layers = [self.scene.layer(lid) for lid, _ in drag["group"]]
         elif self.scene is not None:
             layers = [self.scene.layer(drag["layer"])]
-        procedural_widgets = (
-            "lower_third", "clock", "timer", "ticker",
-            "social", "goal", "counter", "now_playing", "qr",
-        )
+        from .. import widgets
+
+        procedural_widgets = ("lower_third", "clock", "timer", "ticker") + widgets.NATIVE_WIDGET_KINDS
         rebuild = drag["mode"].startswith("crop") or any(
             layer is not None and (
                 layer.kind in ("text", "logo", "image")

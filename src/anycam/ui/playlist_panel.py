@@ -95,11 +95,19 @@ class PlaylistMixin:
         music_grid = QGridLayout(music)
         self.media_edit = QLineEdit(self.project.audio.media_file)
         self.media_edit.textChanged.connect(lambda *_: self._mark_dirty())
+        self.media_edit.editingFinished.connect(self._media_edit_committed)
         browse = QPushButton("Browse")
         browse.clicked.connect(self._pick_media)
+        clear_media = QPushButton("Clear")
+        clear_media.clicked.connect(self._clear_media_file)
+        file_btns = QHBoxLayout()
+        file_btns.setContentsMargins(0, 0, 0, 0)
+        file_btns.setSpacing(4)
+        file_btns.addWidget(browse)
+        file_btns.addWidget(clear_media)
         music_grid.addWidget(QLabel("File"), 0, 0)
         music_grid.addWidget(self.media_edit, 0, 1)
-        music_grid.addWidget(browse, 0, 2)
+        music_grid.addLayout(file_btns, 0, 2)
         self.media_gain_slider = QSlider(Qt.Orientation.Horizontal)
         self.media_gain_slider.setRange(-30, 20)
         self.media_gain_slider.setValue(int(self.project.audio.media_gain_db))
@@ -252,24 +260,52 @@ class PlaylistMixin:
     def _add_playlist_items(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Choose playlist media", "",
-            "Media (*.png *.jpg *.jpeg *.webp *.mp4 *.mkv *.webm *.mov)")
+            "Media (*.png *.jpg *.jpeg *.webp *.mp4 *.mkv *.webm *.mov *.avi *.m4v)")
+        self.add_playlist_items(paths)
+
+    def add_playlist_items(self, paths) -> int:
+        from .. import sources as _sources
+
+        video_exts = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v")
+        added_layers: list[Layer] = []
         for path in paths:
-            kind = "video" if Path(path).suffix.lower() in (".mp4", ".mkv", ".webm", ".mov") else "image"
+            if not path:
+                continue
+            kind = "video" if Path(path).suffix.lower() in video_exts else "image"
             layer = Layer(new_id("layer"), kind, Path(path).stem, source=path,
                           box=(0.0, 0.0, 1.0, 1.0), z=2, visible=not self.playlist_ids)
             self.scene.add_layer(layer)
             self.playlist_ids.append(layer.id)
             self.playlist_list.addItem(f"{layer.name}  ·  {layer.kind}")
-        if paths:
+            added_layers.append(layer)
+        if added_layers:
             self._store_playlist_state()
             self._clear_history()
             self._refresh_layers()
             self._mark_dirty()
             if self.engine is not None:
-                self.restart_engine()
+                needs_rebuild = False
+                if getattr(self.engine, "audio_mixer", None) is None:
+                    needs_rebuild = any(
+                        l.kind == "video" and _sources.video_has_audio(l.source)
+                        for l in added_layers
+                    )
+                if not needs_rebuild:
+                    for layer in added_layers:
+                        if not self.engine.add_layer(layer):
+                            needs_rebuild = True
+                            break
+                if needs_rebuild:
+                    self.restart_engine()
+                else:
+                    self.engine.refresh_layer_order()
+        return len(added_layers)
 
     def _clear_playlist(self) -> None:
-        for layer_id in self.playlist_ids:
+        old_ids = list(self.playlist_ids)
+        for layer_id in old_ids:
+            if self.engine is not None:
+                self.engine.detach_layer(layer_id, pin=False)
             self.scene.remove_layer(layer_id)
         self.playlist_ids = []
         self.playlist_index = -1
@@ -278,8 +314,6 @@ class PlaylistMixin:
         self._clear_history()
         self._refresh_layers()
         self._mark_dirty()
-        if self.engine is not None:
-            self.restart_engine()
 
     def _playlist_label(self, layer) -> str:
         own = self.scene.playlist.durations.get(layer.id)
@@ -374,14 +408,45 @@ class PlaylistMixin:
         self._mark_dirty()
         return True
 
-    def _music_options_changed(self, *_args) -> None:
-        self.project.audio.media_loop = self.media_loop_check.isChecked()
-        self.project.audio.media_shuffle = self.media_shuffle_check.isChecked()
+    def _media_edit_committed(self) -> None:
+        new_path = self.media_edit.text().strip()
+        if new_path == self.project.audio.media_file:
+            return
+        self.project.audio.media_file = new_path
         self._mark_dirty()
+        tracks = [t for t in (new_path, *self.project.audio.media_playlist) if t]
+        if self.engine is not None:
+            if getattr(self.engine, "music_player", None) is not None:
+                self.engine.music_set_tracks(tracks, autoplay=bool(tracks))
+            elif tracks:
+                self.restart_engine()
+        if hasattr(self, "_sync_music_ui"):
+            self._sync_music_ui()
+
+    def _clear_media_file(self) -> None:
+        self.media_edit.setText("")
+        self._media_edit_committed()
+
+    def _music_options_changed(self, *_args) -> None:
+        loop_on = self.media_loop_check.isChecked()
+        shuffle_on = self.media_shuffle_check.isChecked()
+        self.project.audio.media_loop = loop_on
+        self.project.audio.media_repeat = "all" if loop_on else "off"
+        self.project.audio.media_shuffle = shuffle_on
+        self._mark_dirty()
+        if self.engine is not None:
+            if hasattr(self.engine, "music_set_repeat"):
+                self.engine.music_set_repeat(self.project.audio.media_repeat)
+            if hasattr(self.engine, "music_set_shuffle"):
+                self.engine.music_set_shuffle(shuffle_on)
+        if hasattr(self, "_sync_music_ui"):
+            self._sync_music_ui()
 
     def _add_music_tracks(self) -> None:
+        from .. import music
+
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Choose music", "", "Audio (*.wav *.mp3 *.ogg *.flac *.m4a *.aac)")
+            self, "Choose music", "", music.AUDIO_FILE_FILTER)
         self.add_music_tracks(paths)
 
     def add_music_tracks(self, paths) -> int:
@@ -391,7 +456,12 @@ class PlaylistMixin:
         if added:
             self._mark_dirty()
             if self.engine is not None:
-                self.restart_engine()
+                if getattr(self.engine, "music_player", None) is not None:
+                    self.engine.music_add_tracks(added, autoplay_if_idle=True)
+                else:
+                    self.restart_engine()
+            if hasattr(self, "_sync_music_ui"):
+                self._sync_music_ui()
         return len(added)
 
     def _remove_music_track(self) -> None:
@@ -402,7 +472,13 @@ class PlaylistMixin:
         self.music_list.takeItem(row)
         self._mark_dirty()
         if self.engine is not None:
-            self.restart_engine()
+            if getattr(self.engine, "music_player", None) is not None:
+                tracks = [t for t in (self.project.audio.media_file, *self.project.audio.media_playlist) if t]
+                self.engine.music_set_tracks(tracks, autoplay=bool(tracks))
+            else:
+                self.restart_engine()
+        if hasattr(self, "_sync_music_ui"):
+            self._sync_music_ui()
 
     def _advance_playlist(self, now: float) -> None:
         if self.engine is None or not self.playlist_ids or self.playlist_pause.isChecked():

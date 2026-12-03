@@ -33,7 +33,7 @@ AnyCam uses a broadcast-inspired studio layout built for fast live switching and
 ## Quick start
 
 ```bash
-pip install anycam-1.9.1.tar.gz     # from the GitHub release, or from a checkout:
+pip install anycam-1.10.0.tar.gz     # from the GitHub release, or from a checkout:
 ./scripts/setup.sh                  # creates .venv with system site-packages
 ./scripts/anycam-gui                # launch the studio (or: python -m anycam gui)
 ./scripts/install-desktop.sh        # optional: add AnyCam to your app menu
@@ -133,7 +133,7 @@ Everything stays local: no telemetry, no accounts, no update checks. Stream keys
 
 ## Releases
 
-**v1.9.1** is the latest tagged release; **Settings → About** shows the installed version and runtime details. Pushing a `vX.Y.Z` tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build and publish the source tarball, wheel, `.deb`, Arch `.pkg.tar.zst`, and `SHA256SUMS`. See [CHANGELOG.md](CHANGELOG.md).
+**v1.10.0** is the latest tagged release; **Settings → About** shows the installed version and runtime details. Pushing a `vX.Y.Z` tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build and publish the source tarball, wheel, `.deb`, Arch `.pkg.tar.zst`, and `SHA256SUMS`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Develop
 

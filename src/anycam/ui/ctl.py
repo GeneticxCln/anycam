@@ -14,7 +14,8 @@ class CtlMixin:
                 "active": self.project.active_scene, "recording": bool(self.recording),
                 "muted": bool(self.project.audio.mic_muted),
                 "preview": self.engine is not None,
-                "vcam": bool(getattr(self, "vcam_on", False))}
+                "vcam": bool(getattr(self, "vcam_on", False)),
+                "virtual_mic": bool(self.project.audio.virtual_mic)}
 
     def ctl_scene_index(self, argument: str, ids_only: bool = False) -> int:
         """A scene by id, then (unless ``ids_only``) by name, then by 1-based number."""

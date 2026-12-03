@@ -364,3 +364,389 @@ def test_web_widget_editor_refuses_unsafe_url_and_double_click_focuses_editor(qa
     finally:
         win.engine = None
         win.close()
+
+
+# -------------------------------------------- Widget forms, palettes & new animated widgets
+def test_widget_shapes_and_color_themes_produce_distinct_renders():
+    rendered_shapes = {}
+    for shape in widgets.WIDGET_SHAPES:
+        gb = widgets.GoalBar(420, 90, {"title": "Goal", "current": 65, "target": 100, "shape": shape})
+        f = gb.frame(1.0)
+        assert f.shape == (90, 420, 4) and f.dtype == np.uint8
+        assert int(f[:, :, 3].max()) > 150
+        rendered_shapes[shape] = f
+    # Every shape must differ visually from the default rounded card
+    base = rendered_shapes["rounded"]
+    for shape, frame in rendered_shapes.items():
+        if shape != "rounded":
+            assert not np.array_equal(base, frame), f"shape {shape} rendered identically to rounded"
+
+    # Applying distinct color themes changes pixel colors
+    gold = widgets.WIDGET_COLOR_THEMES["new_year"]
+    cyber = widgets.WIDGET_COLOR_THEMES["cyber"]
+    f_gold = widgets.LiveBadgeWidget(
+        260, 68, {"label": "2027", "detail": "NEW YEAR", "shape": "pill",
+                  "accent": gold["accent"], "accent2": gold["accent2"]},
+        color=gold["color"], background=gold["background"],
+    ).frame(1.2)
+    f_cyber = widgets.LiveBadgeWidget(
+        260, 68, {"label": "2027", "detail": "NEW YEAR", "shape": "pill",
+                  "accent": cyber["accent"], "accent2": cyber["accent2"]},
+        color=cyber["color"], background=cyber["background"],
+    ).frame(1.2)
+    assert not np.array_equal(f_gold, f_cyber)
+
+
+def test_new_animated_widgets_animate_and_reconfigure_live():
+    # Celebration Alert Banner: spring entrance + animated sparkles + live restart
+    alert = widgets.AlertBannerWidget(520, 110, {
+        "title": "HAPPY NEW YEAR 2027!",
+        "subtitle": "Fireworks & Live Countdown",
+        "icon": "★",
+        "shape": "cut",
+        "sparkles": True,
+    })
+    a0 = alert.frame(0.05)
+    a1 = alert.frame(0.8)
+    a2 = alert.frame(1.6)
+    assert a0.shape == (110, 520, 4) and a0.dtype == np.uint8
+    assert not np.array_equal(a0, a1)   # spring slide-in moves
+    assert not np.array_equal(a1, a2)   # sparkles continue animating
+    alert.restart()
+    a_replay = alert.frame(5.05)
+    assert not np.array_equal(a_replay, a2)
+
+    # Live Status Pill: pulsing beacon animates across frames & supports all shapes
+    pill = widgets.LiveBadgeWidget(240, 64, {"label": "LIVE", "detail": "ON AIR", "shape": "pill"})
+    p0 = pill.frame(0.1)
+    p1 = pill.frame(0.5)
+    assert p0.shape == (64, 240, 4)
+    assert not np.array_equal(p0, p1)
+    pill.reconfigure({"label": "REC", "detail": "HD 60", "shape": "slant", "accent": "#38bdf8"}, "#fff", "#0f141de6")
+    p2 = pill.frame(0.5)
+    assert not np.array_equal(p1, p2)
+
+    # Wave Visualizer: all 4 modes animate smoothly
+    for mode in widgets.VISUALIZER_MODES:
+        vis = widgets.VisualizerWidget(440, 120, {"mode": mode, "shape": "neon", "bars": 18})
+        v0 = vis.frame(0.2)
+        v1 = vis.frame(0.9)
+        assert v0.shape == (120, 440, 4)
+        assert int(v0[:, :, 3].max()) > 150
+        assert not np.array_equal(v0, v1), f"visualizer mode {mode} did not animate"
+
+    # Event Countdown Banner: ticks down, pauses, adds seconds, and celebrates at 00:00
+    cd = widgets.EventCountdownWidget(480, 120, {
+        "title": "NEW YEAR COUNTDOWN",
+        "duration_s": 5,
+        "finish_text": "HAPPY NEW YEAR!",
+        "shape": "neon",
+    })
+    c0 = cd.frame(0.0)
+    c2 = cd.frame(2.0)
+    assert c0.shape == (120, 480, 4)
+    assert not np.array_equal(c0, c2)
+    assert cd.toggle_pause() is True
+    c_paused = cd.frame(4.0)
+    # While paused at t=2.0, unpausing and adding time keeps it running; advancing past duration finishes
+    assert cd.toggle_pause() is False
+    cd.add_seconds(-10)
+    c_done1 = cd.frame(10.0)
+    c_done2 = cd.frame(10.4)
+    assert not np.array_equal(c_done1, c_done2)  # celebratory sparkle burst animates at 00:00
+    assert not np.array_equal(c_paused, c_done1)
+
+
+def test_engine_runs_new_animated_widgets_and_live_updates():
+    proj = Project(name="animated-widgets-live")
+    proj.output.canvas_w, proj.output.canvas_h, proj.output.fps = 320, 180, 15
+    scene = Scene(new_id("s"), "NewYear")
+    scene.add_layer(Layer("bg", "test", "Test", source="ball", box=(0.0, 0.0, 1.0, 1.0), z=1))
+    alert_l = Layer("w_alert", "alert_banner", "Alert", source="Alert",
+                    box=(0.15, 0.05, 0.70, 0.22), z=20,
+                    widget_data={"title": "HAPPY NEW YEAR!", "shape": "cut"})
+    live_l = Layer("w_live", "live_badge", "Live", source="LIVE",
+                   box=(0.04, 0.05, 0.28, 0.14), z=21,
+                   widget_data={"label": "LIVE", "detail": "2027", "shape": "pill"})
+    vis_l = Layer("w_vis", "visualizer", "Wave", source="Visualizer",
+                  box=(0.15, 0.72, 0.70, 0.22), z=22,
+                  widget_data={"mode": "wave", "shape": "glass"})
+    cd_l = Layer("w_cd", "countdown_banner", "Countdown", source="Countdown",
+                 box=(0.15, 0.36, 0.70, 0.24), z=23,
+                 widget_data={"title": "NEW YEAR", "duration_s": 60, "shape": "neon"})
+    fw_l = Layer("w_fw", "particles", "New Year Fireworks", source="new-year-fireworks",
+                 box=(0.0, 0.0, 1.0, 1.0), z=24)
+    for layer in (alert_l, live_l, vis_l, cd_l, fw_l):
+        scene.add_layer(layer)
+    proj.scenes = [scene]
+    proj.active_scene = scene.id
+
+    eng = AnyCamEngine(proj, preview=True, canvas="cpu").build()
+    eng.start()
+    try:
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end and eng._frame_count < 3:
+            eng.pump(20)
+            time.sleep(0.01)
+        assert eng._frame_count >= 2
+        alert_l.widget_data["shape"] = "slant"
+        live_l.widget_data["shape"] = "neon"
+        vis_l.widget_data["mode"] = "rings"
+        cd_l.widget_data["shape"] = "cut"
+        assert eng.update_overlay(alert_l) is True
+        assert eng.update_overlay(live_l) is True
+        assert eng.update_overlay(vis_l) is True
+        assert eng.update_overlay(cd_l) is True
+        assert eng.control_overlay(alert_l.id, "restart") is True
+        assert eng.control_overlay(cd_l.id, "add_seconds", 60) is True
+    finally:
+        eng.stop()
+
+
+def test_gui_new_animated_widgets_shape_and_palette_controls(qapp):
+    from PySide6.QtWidgets import QComboBox
+
+    from anycam.gui_many import ManyCamWindow
+
+    win = ManyCamWindow(default_project())
+    win.headless = True
+    win._persist = False
+    try:
+        fake_engine = mock.MagicMock()
+        fake_engine.add_layer.return_value = True
+        fake_engine.update_overlay.return_value = True
+        win.engine = fake_engine
+
+        for kind in ("alert_banner", "live_badge", "visualizer", "countdown_banner"):
+            layer = win.add_widget(kind)
+            assert layer is not None and layer.kind == kind
+            combos = win._widget_editor_host.findChildren(QComboBox)
+            # Every new animated widget editor exposes Form + Palette combos
+            shape_combo = next(
+                c for c in combos if c.findData("slant") >= 0
+            )
+            palette_combo = next(
+                c for c in combos if c.findData("new_year") >= 0
+            )
+            shape_combo.setCurrentIndex(shape_combo.findData("slant"))
+            assert layer.widget_data["shape"] == "slant"
+            palette_combo.setCurrentIndex(palette_combo.findData("cyber"))
+            assert layer.color == widgets.WIDGET_COLOR_THEMES["cyber"]["color"]
+            assert layer.background == widgets.WIDGET_COLOR_THEMES["cyber"]["background"]
+    finally:
+        win.engine = None
+        win.close()
+
+
+def test_new_years_fireworks_all_shapes_and_palettes():
+    from anycam import particles
+
+    for shape in particles.FIREWORK_SHAPES:
+        fw = particles.Fireworks(480, 270, interval=0.8, palette="new_year", shapes=(shape,), sparks=36)
+        f1 = fw.frame(1.1)
+        f2 = fw.frame(1.5)
+        assert f1.shape == (270, 480, 4) and f1.dtype == np.uint8
+        assert int(f1[:, :, 3].max()) > 100
+        assert not np.array_equal(f1, f2), f"firework shape {shape} did not animate"
+
+    for key in (
+        "new-year-fireworks", "gold-fireworks", "neon-fireworks", "heart-fireworks",
+        "champagne-fizz", "confetti-cannon", "aurora-ribbons", "neon-pulse-rings",
+        "laser-beams", "golden-bokeh", "starfield-warp", "sakura-gust",
+    ):
+        assert key in particles.PRESETS
+        gen, sz = particles.make(key, 640, 360)
+        thumb = gen.frame(2.55)
+        assert thumb.shape == (sz[1], sz[0], 4)
+        assert (thumb[:, :, 3] > 0).mean() > 0.001, f"{key} thumbnail frame was blank"
+
+
+# ----------------------------- Laser beams, Disco Globe, Cava reactivity & bg opacity
+def test_laser_beam_and_disco_animations_render_and_move():
+    from anycam import particles
+
+    for key in ("laser-beams", "laser-fan", "laser-strobe", "disco-lights", "laser-tunnel", "laser-grid"):
+        assert key in particles.PRESETS
+        gen, sz = particles.make(key, 640, 360)
+        f1 = gen.frame(2.55)
+        f2 = gen.frame(2.95)
+        assert f1.shape == (sz[1], sz[0], 4) and f1.dtype == np.uint8
+        cov = (f1[:, :, 3] > 0).mean()
+        assert 0.005 < cov < 0.5, f"{key} cov={cov}"
+        assert not np.array_equal(f1, f2), f"{key} did not animate"
+
+
+def test_disco_ball_and_cava_visualizer_react_to_live_audio_levels():
+    # Cava Visualizer reacts visibly to loud vs quiet audio on selected channel
+    cava_quiet = widgets.VisualizerWidget(
+        420, 110, {"mode": "cava", "shape": "minimal", "bg_opacity": 0, "audio_source": "media"})
+    cava_quiet.set_audio_level("media", -70.0, -75.0)
+    fq = cava_quiet.frame(1.0)
+
+    cava_loud = widgets.VisualizerWidget(
+        420, 110, {"mode": "cava", "shape": "minimal", "bg_opacity": 0, "audio_source": "media"})
+    cava_loud.set_audio_level("media", -3.0, -6.0)
+    fl = cava_loud.frame(1.0)
+
+    assert fq.shape == (110, 420, 4) and fl.shape == (110, 420, 4)
+    # Loud audio produces dramatically more illuminated bar area than silence
+    assert int((fl[:, :, 3] > 50).sum()) > int((fq[:, :, 3] > 50).sum()) * 2
+
+    # Disco Globe reacts visibly to loud vs quiet audio (brighter rays & glints)
+    dg_quiet = widgets.DiscoBallWidget(
+        260, 260, {"bg_opacity": 0, "audio_source": "media", "light_rays": True})
+    dg_quiet.set_audio_level("media", -70.0, -75.0)
+    dq = dg_quiet.frame(1.0)
+
+    dg_loud = widgets.DiscoBallWidget(
+        260, 260, {"bg_opacity": 0, "audio_source": "media", "light_rays": True})
+    dg_loud.set_audio_level("media", -2.0, -5.0)
+    dl = dg_loud.frame(1.0)
+    dl2 = dg_loud.frame(1.4)
+
+    assert dq.shape == (260, 260, 4) and dl.shape == (260, 260, 4)
+    assert int(dl[:, :, 3].sum()) > int(dq[:, :, 3].sum())
+    assert not np.array_equal(dl, dl2)
+
+
+def test_widget_background_opacity_blends_from_transparent_to_solid():
+    gb_trans = widgets.GoalBar(400, 84, {"title": "Goal", "current": 50, "target": 100, "shape": "glass", "bg_opacity": 0})
+    gb_glass = widgets.GoalBar(400, 84, {"title": "Goal", "current": 50, "target": 100, "shape": "glass", "bg_opacity": 45})
+    gb_solid = widgets.GoalBar(400, 84, {"title": "Goal", "current": 50, "target": 100, "shape": "glass", "bg_opacity": 100})
+
+    f0 = gb_trans.frame(1.0)
+    f45 = gb_glass.frame(1.0)
+    f100 = gb_solid.frame(1.0)
+    # Mean alpha increases monotonically from 0% transparent -> 45% glass -> 100% solid
+    a0, a45, a100 = float(f0[:, :, 3].mean()), float(f45[:, :, 3].mean()), float(f100[:, :, 3].mean())
+    assert a0 < a45 < a100
+    # At bg_opacity=0, corners of the card are completely transparent (alpha == 0)
+    assert int(f0[4, 4, 3]) == 0 and int(f0[4, -5, 3]) == 0
+
+
+def test_engine_feeds_live_audio_levels_into_disco_globe_and_cava(tmp_path):
+    import math
+    import struct
+    import wave
+
+    from anycam.model import AudioConfig
+
+    tone = tmp_path / "beat.wav"
+    with wave.open(str(tone), "wb") as h:
+        h.setnchannels(1)
+        h.setsampwidth(2)
+        h.setframerate(48000)
+        h.writeframes(b"".join(
+            struct.pack("<h", int(0.7 * 32767 * math.sin(2 * math.pi * 440 * i / 48000)))
+            for i in range(48000 * 2)
+        ))
+    proj = Project(name="reactive-live")
+    proj.output.canvas_w, proj.output.canvas_h, proj.output.fps = 320, 180, 15
+    proj.audio = AudioConfig(media_file=str(tone), media_loop=True)
+    scene = Scene(new_id("s"), "Party")
+    scene.add_layer(Layer("bg", "test", "BG", source="ball", box=(0, 0, 1, 1), z=1))
+    scene.add_layer(Layer("disco", "disco_ball", "Disco Globe", source="Disco Globe",
+                          box=(0.72, 0.02, 0.25, 0.44), z=20,
+                          widget_data={"bg_opacity": 0, "audio_source": "media"}))
+    scene.add_layer(Layer("cava", "visualizer", "Cava", source="Visualizer",
+                          box=(0.10, 0.72, 0.80, 0.22), z=21,
+                          widget_data={"mode": "cava", "bg_opacity": 0, "audio_source": "media"}))
+    proj.scenes = [scene]
+    proj.active_scene = scene.id
+
+    eng = AnyCamEngine(proj, preview=True, audio=True, canvas="cpu", on_frame=lambda _: None).build()
+    eng.start()
+    try:
+        end = time.monotonic() + 1.2
+        while time.monotonic() < end:
+            eng.pump(30)
+        disco_ctrl = eng._layer_chains["disco"].control
+        cava_ctrl = eng._layer_chains["cava"].control
+        assert "media" in disco_ctrl._audio._channels
+        assert "media" in cava_ctrl._audio._channels
+        assert disco_ctrl._audio._channels["media"][0] > -20.0
+        assert cava_ctrl._audio._channels["media"][0] > -20.0
+    finally:
+        eng.stop()
+
+
+def test_gui_disco_globe_and_bg_opacity_slider(qapp):
+    from PySide6.QtWidgets import QSlider
+
+    from anycam.gui_many import ManyCamWindow
+
+    win = ManyCamWindow(default_project())
+    win.headless = True
+    win._persist = False
+    try:
+        fake_engine = mock.MagicMock()
+        fake_engine.add_layer.return_value = True
+        fake_engine.update_overlay.return_value = True
+        win.engine = fake_engine
+
+        disco = win.add_widget("disco_ball")
+        assert disco is not None and disco.kind == "disco_ball"
+        assert disco.widget_data["bg_opacity"] == 0
+        # Change Background Opacity slider -> updates widget_data live
+        op_slider = next(
+            s for s in win._widget_editor_host.findChildren(QSlider)
+            if s.maximum() == 100 and s.minimum() == 0
+        )
+        op_slider.setValue(42)
+        assert disco.widget_data["bg_opacity"] == 42
+        fake_engine.update_overlay.assert_called_with(disco)
+    finally:
+        win.engine = None
+        win.close()
+
+
+def test_rich_text_bg_opacity_zero_across_all_card_styles():
+    for style in ("badge", "glass", "neon", "gradient", "ribbon", "caption"):
+        img = overlay.render_text_image(
+            "Hi", 240, 80, 28,
+            color="#ffffff", background="#0f141d00", style=style, shadow=False,
+        )
+        arr = np.asarray(img, dtype=np.uint8)
+        # Interior margin away from border/neon glow/ribbon/caption rule & center text must be transparent
+        assert int(arr[40, 195, 3]) == 0, f"style {style} did not honor 0% bg opacity"
+
+
+def test_palette_theme_and_bg_opacity_sync_color_swatch_state(qapp):
+    from PySide6.QtWidgets import QComboBox, QPushButton, QSlider
+
+    from anycam.gui_many import ManyCamWindow
+
+    win = ManyCamWindow(default_project())
+    win.headless = True
+    win._persist = False
+    try:
+        fake_engine = mock.MagicMock()
+        fake_engine.add_layer.return_value = True
+        fake_engine.update_overlay.return_value = True
+        win.engine = fake_engine
+
+        # Picking a Palette theme keeps swatch tooltips (and dialog state) in sync
+        gb = win.add_widget("goal")
+        assert gb is not None
+        combos = win._widget_editor_host.findChildren(QComboBox)
+        palette_combo = next(c for c in combos if c.findData("neon_pulse") >= 0)
+        palette_combo.setCurrentIndex(palette_combo.findData("neon_pulse"))
+        pal = widgets.WIDGET_COLOR_THEMES["neon_pulse"]
+        btns = {b.text(): b for b in win._widget_editor_host.findChildren(QPushButton)}
+        assert pal["accent"] in btns["Accent"].toolTip()
+        assert pal["background"] in btns["Card"].toolTip()
+
+        # Rich Text Bg opacity slider keeps Card color swatch alpha in sync
+        txt = win.add_widget("text")
+        assert txt is not None
+        op_sl = next(
+            s for s in win._widget_editor_host.findChildren(QSlider)
+            if s.minimum() == 0 and s.maximum() == 100
+        )
+        op_sl.setValue(0)
+        assert txt.background.endswith("00")
+        txt_btns = {b.text(): b for b in win._widget_editor_host.findChildren(QPushButton)}
+        assert txt.background in txt_btns["Card color"].toolTip()
+    finally:
+        win.engine = None
+        win.close()

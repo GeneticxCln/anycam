@@ -1,10 +1,8 @@
 """The audio mixer, microphone and shared AAC tee."""
 from __future__ import annotations
 
-import random
 import threading
 import time
-from pathlib import Path
 
 import gi
 
@@ -29,13 +27,15 @@ class AudioMixin:
     """The audio mixer, microphone and shared AAC tee."""
 
     def _mixer_input(self, name: str, gain_db: float, muted: bool, meter: bool = False,
-                     delay_ms: int = 0, *, sync: bool = True):
+                     delay_ms: int = 0, *, sync: bool = True,
+                     mixer: Gst.Element | None = None, tee_name: str = ""):
         """Convert/resample one audio source and attach it to the mixer.
 
         ``delay_ms`` holds the source back (a sync offset).  Every input but the
         silent clock can carry a level meter; ``audio_levels()`` reads them.
         """
-        assert self.audio_mixer is not None
+        target_mixer = mixer or getattr(self, "_content_mixer", None) or self.audio_mixer
+        assert target_mixer is not None
         conv = make("audioconvert", f"{name}_conv")
         res = make("audioresample", f"{name}_resample")
         caps = caps_filter("audio/x-raw,format=F32LE,rate=48000,channels=2", f"{name}_caps")
@@ -49,12 +49,18 @@ class AudioMixin:
         if meter:
             level = make("level", f"{name}_level", interval=100_000_000, post_messages=True)
             elements.append(level)
+        tap_tee = None
+        if tee_name:
+            tap_tee = make("tee", tee_name, allow_not_linked=True)
+            mix_q = make("queue", f"{name}_mix_q", max_size_time=Gst.SECOND,
+                         max_size_buffers=0, max_size_bytes=0)
+            elements.extend([tap_tee, mix_q])
         tail = elements[-1]
         self._add(*elements, sync=False)
         pad = None
         try:
             self._link(elements)
-            pad = self.audio_mixer.request_pad_simple("sink_%u")
+            pad = target_mixer.request_pad_simple("sink_%u")
             if pad is None or tail.get_static_pad("src").link(pad) != Gst.PadLinkReturn.OK:
                 raise RuntimeError(f"could not link {name} into the audio mixer")
         except Exception:
@@ -62,7 +68,7 @@ class AudioMixin:
                 element.set_state(Gst.State.NULL)
             if pad is not None:
                 try:
-                    self.audio_mixer.release_request_pad(pad)
+                    target_mixer.release_request_pad(pad)
                 except Exception:  # noqa: BLE001
                     pass
             if self.pipeline is not None:
@@ -72,6 +78,9 @@ class AudioMixin:
             raise
         conv._mixer_elements = elements  # type: ignore[attr-defined]
         conv._mixer_pad = pad  # type: ignore[attr-defined]
+        conv._mixer_owner = target_mixer  # type: ignore[attr-defined]
+        if tap_tee is not None:
+            conv._tap_tee = tap_tee  # type: ignore[attr-defined]
         if sync:
             for element in reversed(elements):
                 self._sync_state(element)
@@ -90,6 +99,28 @@ class AudioMixin:
         mixer = make("audiomixer", "audio_mixer", ignore_inactive_pads=False)
         self._add(mixer)
         self.audio_mixer = mixer
+        self._content_mixer = mixer
+        self._pre_desktop_tee = None
+        self._mic_raw_tee = None
+
+        desktop = self.project.audio.desktop_device
+        if desktop:
+            # Separate pre-desktop bus so virtual mic "no_desktop" routing sends
+            # Mic + Music + Video to call apps without echoing desktop audio back!
+            content_mixer = make("audiomixer", "content_audio_mixer", ignore_inactive_pads=False)
+            content_caps = caps_filter("audio/x-raw,format=F32LE,rate=48000,channels=2",
+                                       "content_audio_caps")
+            pre_tee = make("tee", "pre_desktop_audio_tee", allow_not_linked=True)
+            bridge_q = make("queue", "pre_desktop_bridge_q", max_size_time=Gst.SECOND,
+                            max_size_buffers=0, max_size_bytes=0)
+            self._add(content_mixer, content_caps, pre_tee, bridge_q)
+            self._link([content_mixer, content_caps, pre_tee, bridge_q])
+            bpad = mixer.request_pad_simple("sink_%u")
+            if bpad is None or bridge_q.get_static_pad("src").link(bpad) != Gst.PadLinkReturn.OK:
+                raise RuntimeError("could not link pre-desktop audio bus into master mixer")
+            self._content_mixer = content_mixer
+            self._pre_desktop_tee = pre_tee
+
         # A silent always-on input keeps audiomixer producing buffers while a
         # USB/PipeWire microphone wakes up; without it mp4mux stalls the whole
         # tee (and the compositor) waiting for the first audio buffer.
@@ -109,7 +140,9 @@ class AudioMixin:
             conv, vol, _level = self._mixer_input(
                 "mic", self.project.audio.mic_gain_db,
                 self.project.audio.mic_muted, meter=True,
-                delay_ms=self.project.audio.mic_delay_ms)
+                delay_ms=self.project.audio.mic_delay_ms,
+                tee_name="mic_raw_tee")
+            self._mic_raw_tee = getattr(conv, "_tap_tee", None)
             self._add(src)
             echo_probe = ""
             if (getattr(self.project.audio, "mic_echo_cancel", False)
@@ -137,15 +170,14 @@ class AudioMixin:
             self._audio_eos_pads.append(src.get_static_pad("src"))
             self.report.audio_inputs.append(f"mic:{mic_name}")
 
-        desktop = self.project.audio.desktop_device
         if desktop:
-            # Desktop audio is a monitor source: a separate mixer input so
-            # sharing what you hear does not replace the microphone.
+            # Desktop audio joins the master mixer only (downstream of pre_desktop_tee).
             src = make("pulsesrc", "desktop_audio", device=desktop)
             conv, vol, _level = self._mixer_input(
                 "desktop", self.project.audio.desktop_gain_db,
                 self.project.audio.desktop_muted, meter=True,
-                delay_ms=self.project.audio.desktop_delay_ms)
+                delay_ms=self.project.audio.desktop_delay_ms,
+                mixer=mixer)
             self._add(src)
             self._link([src, conv])
             self.desktop_volume = vol
@@ -285,7 +317,12 @@ class AudioMixin:
                 return False
             channel = audio_channel(self.pool.channel_for(spec))
         name = f"layeraudio_{layer.id}"
-        src = make("interaudiosrc", f"{name}_src", channel=channel)
+        src = make(
+            "interaudiosrc", f"{name}_src",
+            channel=channel,
+            buffer_time=120 * Gst.MSECOND,
+            latency_time=20 * Gst.MSECOND,
+        )
         conv, vol, _level = self._mixer_input(
             name, 0.0, False, meter=True, sync=False)
         mixer_elements = list(getattr(conv, "_mixer_elements", (conv,)))
@@ -296,9 +333,10 @@ class AudioMixin:
         except Exception:
             for element in (*reversed(mixer_elements), src):
                 element.set_state(Gst.State.NULL)
-            if mixer_pad is not None and self.audio_mixer is not None:
+            mixer_owner = getattr(conv, "_mixer_owner", None) or self.audio_mixer
+            if mixer_pad is not None and mixer_owner is not None:
                 try:
-                    self.audio_mixer.release_request_pad(mixer_pad)
+                    mixer_owner.release_request_pad(mixer_pad)
                 except Exception:  # noqa: BLE001
                     pass
             if self.pipeline is not None:
@@ -353,121 +391,297 @@ class AudioMixin:
         for element in members:
             element.set_state(Gst.State.NULL)
         mixer_pads = []
+        valid_mixers = {m for m in (self.audio_mixer, getattr(self, "_content_mixer", None)) if m is not None}
         for element in members:
             pad = element.get_static_pad("src")
             peer = pad.get_peer() if pad is not None else None
             if peer is None:
                 continue
             pad.unlink(peer)
-            if peer.get_parent_element() is self.audio_mixer:
-                mixer_pads.append(peer)
-        for peer in mixer_pads:
-            if self.audio_mixer is not None:
-                try:
-                    self.audio_mixer.release_request_pad(peer)
-                except Exception:  # noqa: BLE001
-                    pass
+            owner = peer.get_parent_element()
+            if owner in valid_mixers:
+                mixer_pads.append((owner, peer))
+        for owner, peer in mixer_pads:
+            try:
+                owner.release_request_pad(peer)
+            except Exception:  # noqa: BLE001
+                pass
         for element in members:
             if element.get_parent() is self.pipeline:
                 self.pipeline.remove(element)
 
     # ------------------------------------------------------------- media bed
-    def _media_paths(self) -> list[str]:
+    def _configured_media_tracks(self) -> list[str]:
         audio = self.project.audio
-        wanted = [audio.media_file, *audio.media_playlist] if audio.media_file else \
-            list(audio.media_playlist)
-        found = [str(Path(path).expanduser()) for path in wanted
-                 if path and Path(path).expanduser().exists()]
-        missing = [path for path in wanted
-                   if path and not Path(path).expanduser().exists()]
-        if missing:
-            self.report.media_error = f"media audio file not found: {missing[0]}"
-        if audio.media_shuffle and len(found) > 1:
-            random.shuffle(found)
-        return found
+        wanted: list[str] = []
+        if audio.media_file:
+            wanted.append(audio.media_file)
+        wanted.extend(audio.media_playlist)
+        return [item for item in wanted if item]
+
+    def _effective_media_repeat(self) -> str:
+        audio = self.project.audio
+        explicit = str(getattr(audio, "media_repeat", "") or "").strip().lower()
+        if explicit in ("all", "one", "off"):
+            return explicit
+        return "all" if bool(audio.media_loop) else "off"
+
+    def _sync_now_playing_widgets(self) -> None:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return
+        title, artist, _path = player.current_metadata()
+        for chain in getattr(self, "_layer_chains", {}).values():
+            ctrl = getattr(chain, "control", None)
+            if ctrl is not None and hasattr(ctrl, "set_music_track"):
+                ctrl.set_music_track(title, artist)
+
+    def _sync_media_report(self) -> None:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return
+        self._media_items = player.tracks
+        self._media_index = max(0, player.index)
+        if player.last_error:
+            self.report.media_error = player.last_error
+        elif player.state == "playing":
+            self.report.media_error = ""
+        base = [name for name in self.report.audio_inputs if not name.startswith("media:")]
+        if player.finished:
+            self.report.audio_inputs = base + ["media:(finished)"]
+        elif player.current_path:
+            self.report.audio_inputs = base + [f"media:{player.current_path}"]
+        else:
+            self.report.audio_inputs = base
 
     def _build_media_bed(self) -> None:
-        """The background audio file or playlist, looping as asked."""
-        paths = self._media_paths()
-        self._media_items = paths
+        """Isolated background music player bridged via ``interaudiosrc`` into the mixer."""
+        from .. import music
+
+        audio = self.project.audio
+        wanted = self._configured_media_tracks()
+        self._media_items = []
         self._media_index = 0
         self._media_eos = False
         self._media_eos_pad = None
-        if not paths:
+        player = music.MusicPlayer(
+            repeat=self._effective_media_repeat(),
+            shuffle=bool(audio.media_shuffle),
+            gain_db=float(audio.media_gain_db),
+            muted=bool(audio.media_muted),
+            local_monitor=bool(getattr(audio, "media_monitor", False)),
+            monitor_device=str(audio.monitor_device or ""),
+            desktop_device=str(audio.desktop_device or ""),
+        )
+        missing = player.set_tracks(wanted, autoplay=False)
+        if missing:
+            self.report.media_error = f"media audio file not found: {missing[0]}"
+        self.music_player = player
+        self._media_items = player.tracks
+        self._media_index = max(0, player.index)
+
+        if not music.interaudio_available():
+            if wanted:
+                self.report.media_error = "GStreamer interaudiosrc/interaudiosink is not installed"
             return
-        audio = self.project.audio
-        decode = make("uridecodebin", "media_audio",
-                      uri=Path(paths[0]).expanduser().resolve().as_uri())
-        conv, vol, _level = self._mixer_input("media", audio.media_gain_db, audio.media_muted,
-                                              meter=True, delay_ms=audio.media_delay_ms)
-        self._add(decode)
+
+        # Always attach the lightweight interaudiosrc bed input when audio is built so
+        # tracks can be added, played, paused, sought, or cleared live with ZERO rebuilds.
+        # Keep buffer-time low (~120 ms instead of GStreamer's 1 s default) so play,
+        # pause, skip, and seek respond immediately without a 2-second ring-buffer lag.
+        src = make(
+            "interaudiosrc", "media_audio_src",
+            channel=player.channel,
+            buffer_time=120 * Gst.MSECOND,
+            latency_time=20 * Gst.MSECOND,
+        )
+        conv, vol, _level = self._mixer_input(
+            "media", audio.media_gain_db, audio.media_muted,
+            meter=True, delay_ms=audio.media_delay_ms,
+        )
+        self._add(src)
+        self._link([src, conv])
         self.media_volume = vol
-        self._media_decode = decode
-        self._media_sink = conv.get_static_pad("sink")
-        self.report.audio_inputs.append(f"media:{paths[0]}")
+        self._media_src = src
+        src_pad = src.get_static_pad("src")
+        if src_pad is not None:
+            self._audio_eos_pads.append(src_pad)
+        self._sync_media_report()
 
-        def on_pad(_bin, pad, target):
-            caps = pad.get_current_caps() or pad.query_caps(None)
-            if caps is None or caps.get_size() == 0:
-                return
-            if not caps.get_structure(0).get_name().startswith("audio/"):
-                return
-            sink = target.get_static_pad("sink")
-            if sink is not None and not sink.is_linked():
-                if pad.link(sink) == Gst.PadLinkReturn.OK:
-                    prev = getattr(self, "_media_eos_pad", None)
-                    if prev is not None:
-                        self._audio_eos_pads = [
-                            p for p in self._audio_eos_pads if p is not prev]
-                    self._media_eos_pad = pad
-                    self._audio_eos_pads.append(pad)
+    def _start_music_player(self) -> None:
+        player = getattr(self, "music_player", None)
+        if player is not None and player.tracks:
+            player.play()
+            self._sync_media_report()
+            self._sync_now_playing_widgets()
 
-        self._on(decode, "pad-added", on_pad, conv)
-
-        def on_event(_pad, info):
-            event = info.get_event()
-            if event is not None and event.type == Gst.EventType.EOS:
-                if getattr(self, "_stopping", False) or self._stopped:
-                    return Gst.PadProbeReturn.OK
-                # The bed ended: the mixer must not see EOS (it would end the
-                # whole mix); pump() starts the next item or the same one again.
-                self._media_eos = True
-                return Gst.PadProbeReturn.DROP
-            return Gst.PadProbeReturn.OK
-
-        self._probe(self._media_sink, Gst.PadProbeType.EVENT_DOWNSTREAM, on_event)
+    def _stop_music_player(self) -> None:
+        player = getattr(self, "music_player", None)
+        if player is not None:
+            player.stop()
 
     def service_media(self) -> bool:
-        """Start the next bed item (or loop the only one) after the last ended.
-
-        Returns True when something was restarted.  Called from ``pump``.
-        """
-        if (not getattr(self, "_media_eos", False)
+        """Poll the isolated music player bus for EOS, tags, and track errors."""
+        player = getattr(self, "music_player", None)
+        if (player is None
                 or getattr(self, "_stopping", False)
                 or self._stopped
                 or self.pipeline is None):
             return False
-        self._media_eos = False
-        items = self._media_items
-        loop = bool(self.project.audio.media_loop)
-        index = self._media_index + 1
-        if index >= len(items):
-            if not loop:
-                self.report.audio_inputs = [name for name in self.report.audio_inputs
-                                            if not name.startswith("media:")] + ["media:(finished)"]
-                return False
-            index = 0
-        self._media_index = index
-        decode = self._media_decode
-        clock = self.pipeline.get_clock()
-        if clock is not None:
-            # The new item's timestamps start at zero: shift them to "now" so the
-            # mixer does not treat the whole file as late.
-            self._media_sink.set_offset(max(0, clock.get_time() - self.pipeline.get_base_time()))
-        decode.set_state(Gst.State.NULL)
-        decode.set_property("uri", Path(items[index]).expanduser().resolve().as_uri())
-        decode.sync_state_with_parent()
-        return True
+        changed = player.poll()
+        if changed or player.track_changed:
+            player.track_changed = False
+            self._sync_media_report()
+            self._sync_now_playing_widgets()
+        return changed
+
+    # ---------------------------------------------- live zero-rebuild music API
+    def music_play(self, index: int | None = None) -> bool:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return False
+        ok = player.play(index)
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return ok
+
+    def music_pause(self) -> bool:
+        player = getattr(self, "music_player", None)
+        return False if player is None else player.pause()
+
+    def music_toggle_pause(self) -> str:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return "stopped"
+        state = player.toggle_pause()
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return state
+
+    def music_stop(self) -> None:
+        player = getattr(self, "music_player", None)
+        if player is not None:
+            player.stop()
+            self._sync_media_report()
+
+    def music_next(self) -> bool:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return False
+        ok = player.next_track(manual=True)
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return ok
+
+    def music_prev(self) -> bool:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return False
+        ok = player.prev_track()
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return ok
+
+    def music_seek(self, seconds: float) -> bool:
+        player = getattr(self, "music_player", None)
+        return False if player is None else player.seek(seconds)
+
+    def music_set_tracks(self, items: list[str], *, autoplay: bool = False, start_index: int = 0) -> list[str]:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return []
+        missing = player.set_tracks(items, autoplay=autoplay, start_index=start_index)
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return missing
+
+    def music_add_tracks(self, items: list[str], *, autoplay_if_idle: bool = False) -> int:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return 0
+        added = player.add_tracks(items, autoplay_if_idle=autoplay_if_idle)
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return added
+
+    def music_remove_track(self, index: int) -> bool:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return False
+        ok = player.remove_track(index)
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return ok
+
+    def music_move_track(self, index: int, delta: int) -> int:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return -1
+        pos = player.move_track(index, delta)
+        self._sync_media_report()
+        return pos
+
+    def music_clear(self) -> None:
+        player = getattr(self, "music_player", None)
+        if player is not None:
+            player.clear_tracks()
+            self._sync_media_report()
+            self._sync_now_playing_widgets()
+
+    def music_set_repeat(self, mode: str) -> None:
+        player = getattr(self, "music_player", None)
+        self.project.audio.media_repeat = mode
+        self.project.audio.media_loop = mode != "off"
+        if player is not None:
+            player.set_repeat(mode)
+
+    def music_set_shuffle(self, enabled: bool) -> None:
+        player = getattr(self, "music_player", None)
+        self.project.audio.media_shuffle = bool(enabled)
+        if player is not None:
+            player.set_shuffle(bool(enabled))
+
+    def music_set_local_monitor(self, enabled: bool) -> None:
+        player = getattr(self, "music_player", None)
+        self.project.audio.media_monitor = bool(enabled)
+        if player is not None:
+            player.set_local_monitor(
+                bool(enabled),
+                device=str(self.project.audio.monitor_device or ""),
+                desktop_device=str(self.project.audio.desktop_device or ""),
+                master_monitor_active=bool(self.report.audio_monitor),
+            )
+
+    def music_status(self) -> dict:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return {
+                "state": "stopped", "index": -1, "tracks": [],
+                "title": "", "artist": "", "path": "",
+                "pos_s": 0.0, "dur_s": 0.0,
+                "repeat": self._effective_media_repeat(),
+                "shuffle": bool(self.project.audio.media_shuffle),
+                "local_monitor": bool(getattr(self.project.audio, "media_monitor", False)),
+                "error": self.report.media_error,
+                "monitor_error": "",
+            }
+        pos_s, dur_s = player.position_duration()
+        title, artist, path = player.current_metadata()
+        return {
+            "state": player.state,
+            "index": player.index,
+            "tracks": player.tracks,
+            "title": title,
+            "artist": artist,
+            "path": path,
+            "pos_s": pos_s,
+            "dur_s": dur_s,
+            "repeat": player.repeat,
+            "shuffle": player.shuffle,
+            "local_monitor": player.local_monitor,
+            "error": player.last_error,
+            "monitor_error": player.monitor_error,
+        }
 
     def audio_levels(self) -> dict[str, tuple[float, float]]:
         """Latest (peak dB, rms dB) per metered input ("mic", "desktop", "media", "master").
@@ -549,13 +763,16 @@ class AudioMixin:
         except Exception:  # noqa: BLE001
             return ""
 
-    def _audio_branch(self, raw: Gst.Element, name: str, sink: Gst.Element) -> bool:
-        """raw tee -> queue -> convert -> resample -> ``sink``; False when it cannot link."""
+    def _attach_audio_branch(
+        self, raw: Gst.Element, name: str, sink: Gst.Element, *, channels: int = 2,
+    ) -> tuple[Gst.Pad, list[Gst.Element]] | None:
+        """raw tee -> queue -> convert -> resample -> caps -> ``sink``; returns ``(pad, elements)``."""
+        ch = 1 if int(channels) == 1 else 2
         queue = make("queue", f"{name}_queue", max_size_time=Gst.SECOND,
                      max_size_buffers=0, max_size_bytes=0, leaky="downstream")
         conv = make("audioconvert", f"{name}_conv")
         res = make("audioresample", f"{name}_resample")
-        caps = caps_filter("audio/x-raw,format=F32LE,rate=48000,channels=2", f"{name}_caps")
+        caps = caps_filter(f"audio/x-raw,format=F32LE,rate=48000,channels={ch}", f"{name}_caps")
         elements = [queue, conv, res, caps, sink]
         self._add(*elements, sync=False)
         pad = None
@@ -570,7 +787,7 @@ class AudioMixin:
                 pad.set_active(True)
             except Exception:  # noqa: BLE001
                 pass
-            return True
+            return pad, elements
         except Exception:  # noqa: BLE001
             for element in reversed(elements):
                 element.set_state(Gst.State.NULL)
@@ -583,7 +800,134 @@ class AudioMixin:
                 for element in reversed(elements):
                     if element.get_parent() is self.pipeline:
                         self.pipeline.remove(element)
+            return None
+
+    def _audio_branch(self, raw: Gst.Element, name: str, sink: Gst.Element,
+                      *, channels: int = 2) -> bool:
+        """raw tee -> queue -> convert -> resample -> ``sink``; False when it cannot link."""
+        return self._attach_audio_branch(raw, name, sink, channels=channels) is not None
+
+    def _vmic_source_tee(self, raw: Gst.Element | None) -> Gst.Element | None:
+        """Pick the tap point matching ``AudioConfig.virtual_mic_route``."""
+        route = str(getattr(self.project.audio, "virtual_mic_route", "no_desktop") or "no_desktop").strip().lower()
+        if route == "voice":
+            return getattr(self, "_mic_raw_tee", None)
+        if route == "no_desktop":
+            return getattr(self, "_pre_desktop_tee", None) or raw
+        return raw
+
+    def detach_vmic(self) -> None:
+        """Detach the live virtual microphone branch without rebuilding the canvas."""
+        branch = getattr(self, "_vmic_branch", None)
+        self._vmic_branch = None
+        if branch is not None and self.pipeline is not None:
+            tee, pad, elements = branch
+
+            def _unlink_and_remove() -> None:
+                if pad is not None:
+                    peer = pad.get_peer()
+                    if peer is not None:
+                        try:
+                            pad.unlink(peer)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if tee is not None:
+                        try:
+                            tee.release_request_pad(pad)
+                        except Exception:  # noqa: BLE001
+                            pass
+                for element in reversed(elements):
+                    try:
+                        element.set_state(Gst.State.NULL)
+                    except Exception:  # noqa: BLE001
+                        pass
+                for element in reversed(elements):
+                    if self.pipeline is not None and element.get_parent() is self.pipeline:
+                        try:
+                            self.pipeline.remove(element)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+            if pad is not None:
+                done = threading.Event()
+                lock = threading.Lock()
+                ran = {"done": False}
+
+                def _on_idle(_pad, _info):
+                    with lock:
+                        if not ran["done"]:
+                            ran["done"] = True
+                            _unlink_and_remove()
+                    done.set()
+                    return Gst.PadProbeReturn.REMOVE
+
+                probe = pad.add_probe(Gst.PadProbeType.IDLE, _on_idle)
+                if not done.wait(0.4):
+                    if probe:
+                        try:
+                            pad.remove_probe(probe)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    with lock:
+                        if not ran["done"]:
+                            ran["done"] = True
+                            _unlink_and_remove()
+            else:
+                _unlink_and_remove()
+        self.vmic_output = None
+        self.report.virtual_mic = ""
+        self.report.virtual_mic_error = ""
+
+    def attach_vmic(self, vmic_output) -> bool:
+        """Attach a running persistent ``VirtualMicOutput`` live without rebuilding."""
+        if self.pipeline is None or getattr(self, "_stopped", False) or self.audio_mixer is None:
             return False
+        if vmic_output is None or not vmic_output.active:
+            err = getattr(vmic_output, "error", "") if vmic_output is not None else ""
+            if err:
+                self.report.virtual_mic_error = err
+            return False
+        self.detach_vmic()
+        self.vmic_output = vmic_output
+        sink = vmic_output.make_sink("audio_vmic_sink")
+        if sink is None:
+            self.report.virtual_mic_error = "could not create virtual microphone audio sink"
+            return False
+        raw = getattr(self, "_audio_raw_tee", None)
+        tap = self._vmic_source_tee(raw)
+        ch = int(getattr(vmic_output, "channels", 2) or 2)
+        if tap is not None:
+            attached = self._attach_audio_branch(tap, "audio_vmic", sink, channels=ch)
+            if attached is None:
+                self.report.virtual_mic_error = "could not link the virtual microphone"
+                return False
+            pad, elements = attached
+            self._vmic_branch = (tap, pad, elements)
+        else:
+            # Route is "voice" while microphone is disabled -> stream clean silence
+            # rather than leaking music/desktop audio into a voice-only virtual mic.
+            sil = make("audiotestsrc", "audio_vmic_silence", is_live=True, wave="silence")
+            conv = make("audioconvert", "audio_vmic_conv")
+            res = make("audioresample", "audio_vmic_resample")
+            caps = caps_filter(f"audio/x-raw,format=F32LE,rate=48000,channels={1 if ch == 1 else 2}",
+                               "audio_vmic_caps")
+            elements = [sil, conv, res, caps, sink]
+            self._add(*elements, sync=False)
+            try:
+                self._link(elements)
+                for element in reversed(elements):
+                    self._sync_state(element)
+            except Exception:  # noqa: BLE001
+                for element in reversed(elements):
+                    element.set_state(Gst.State.NULL)
+                    if element.get_parent() is self.pipeline:
+                        self.pipeline.remove(element)
+                self.report.virtual_mic_error = "could not link silent virtual microphone branch"
+                return False
+            self._vmic_branch = (None, None, elements)
+        self.report.virtual_mic = vmic_output.description
+        self.report.virtual_mic_error = ""
+        return True
 
     def _build_audio_outputs(self, raw: Gst.Element) -> None:
         """The monitor (hear the mix) and the virtual microphone (other apps record it)."""
@@ -616,21 +960,33 @@ class AudioMixin:
                     sink.set_property("device", device)
                 if self._audio_branch(raw, "audio_monitor", sink):
                     report.audio_monitor = device or "default output"
+                    player = getattr(self, "music_player", None)
+                    if player is not None and hasattr(player, "set_master_monitor_active"):
+                        player.set_master_monitor_active(True)
                 else:
                     report.audio_monitor_error = "could not link the monitor output"
         if audio.virtual_mic:
-            if not audio_server_socket("pipewire"):
+            vmic = getattr(self, "vmic_output", None)
+            if vmic is not None:
+                if vmic.active:
+                    self.attach_vmic(vmic)
+                else:
+                    report.virtual_mic_error = vmic.error or "virtual microphone is not active"
+            elif not audio_server_socket("pipewire"):
                 report.virtual_mic_error = "PipeWire is not running"
             elif Gst.ElementFactory.find("pipewiresink") is None:
                 report.virtual_mic_error = "GStreamer pipewiresink is not installed"
             else:
+                vmic_name = str(getattr(audio, "virtual_mic_name", "") or "").strip() or VIRTUAL_MIC_NAME
+                vmic_ch = 1 if int(getattr(audio, "virtual_mic_channels", 2) or 2) == 1 else 2
                 sink = make("pipewiresink", "audio_vmic_sink", sync=False, mode="provide")
                 sink.set_property("async", False)
-                props = Gst.Structure.from_string(virtual_mic_properties())[0]
+                props = Gst.Structure.from_string(virtual_mic_properties(vmic_name, channels=vmic_ch))[0]
                 if props is not None:
                     sink.set_property("stream-properties", props)
-                if self._audio_branch(raw, "audio_vmic", sink):
-                    report.virtual_mic = VIRTUAL_MIC_NAME
+                tap = self._vmic_source_tee(raw) or raw
+                if self._audio_branch(tap, "audio_vmic", sink, channels=vmic_ch):
+                    report.virtual_mic = vmic_name
                 else:
                     report.virtual_mic_error = "could not link the virtual microphone"
 
@@ -658,8 +1014,14 @@ class AudioMixin:
         self.project.audio.media_gain_db = db
         if self.media_volume is not None:
             self.media_volume.set_property("volume", 10 ** (db / 20.0))
+        player = getattr(self, "music_player", None)
+        if player is not None:
+            player.set_gain_db(db)
 
     def set_media_muted(self, muted: bool) -> None:
         self.project.audio.media_muted = muted
         if self.media_volume is not None:
             self.media_volume.set_property("mute", bool(muted))
+        player = getattr(self, "music_player", None)
+        if player is not None:
+            player.set_muted(muted)

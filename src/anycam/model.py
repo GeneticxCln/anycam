@@ -267,6 +267,7 @@ class Layer:
     playlist: list[PlaylistItem] = field(default_factory=list)
     volume: float = 1.0
     muted: bool = False
+    loop: bool = True                # file video layers loop at EOS by default
     # Optional per-layer V4L2 capture request.  0 means "follow the layer box
     # and canvas rate"; non-zero values select the camera mode independently
     # of the compositor output size.
@@ -510,8 +511,10 @@ class AudioConfig:
     mic_neural_denoise: bool = False
     media_file: str = ""
     media_loop: bool = True      # a single media file restarts; a playlist wraps round
+    media_repeat: str = ""       # "" (use media_loop) | "all" | "one" | "off"
     media_gain_db: float = 0.0
     media_muted: bool = False
+    media_monitor: bool = False  # hear background music locally without monitoring mic
     # Extra audio files played after ``media_file`` in order (or shuffled).
     media_playlist: list[str] = field(default_factory=list)
     media_shuffle: bool = False
@@ -525,9 +528,12 @@ class AudioConfig:
     desktop_delay_ms: int = 0
     media_delay_ms: int = 0
     # Audio output: a monitor so the streamer hears the mix, and a virtual
-    # microphone (a PipeWire source node other apps can record from).
+    # microphone (a persistent PipeWire/PulseAudio source node other apps record).
     monitor_device: str = ""
     virtual_mic: bool = False
+    virtual_mic_route: str = "no_desktop"  # "no_desktop" | "voice" | "master"
+    virtual_mic_name: str = ""             # "" -> "AnyCam Microphone"
+    virtual_mic_channels: int = 2          # 2 (stereo) | 1 (mono)
     # Desktop audio: a PipeWire/PulseAudio monitor source ("what you hear").
     desktop_device: str = ""
     desktop_gain_db: float = 0.0
@@ -548,6 +554,12 @@ class AudioConfig:
         audio.mic_eq = audio.mic_eq.strip().lower() \
             if audio.mic_eq.strip().lower() in ("flat", "voice", "warm", "bright", "bass-cut") \
             else "flat"
+        rep = audio.media_repeat.strip().lower()
+        audio.media_repeat = rep if rep in ("", "all", "one", "off") else ""
+        route = audio.virtual_mic_route.strip().lower()
+        audio.virtual_mic_route = route if route in ("no_desktop", "voice", "master") else "no_desktop"
+        audio.virtual_mic_name = audio.virtual_mic_name.strip()[:48]
+        audio.virtual_mic_channels = 1 if int(audio.virtual_mic_channels) == 1 else 2
         for gain in ("mic_gain_db", "media_gain_db", "desktop_gain_db"):
             setattr(audio, gain, geometry.clamp(getattr(audio, gain), -60.0, 24.0))
         for name in ("mic_delay_ms", "desktop_delay_ms", "media_delay_ms"):

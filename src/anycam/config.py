@@ -15,7 +15,7 @@ from . import privileged
 
 APP_NAME = "AnyCam"
 APP_ID = "anycam"
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 
 CANVAS_W = 1920
 CANVAS_H = 1080
@@ -416,7 +416,18 @@ class AudioSource:
         return {"name": self.name, "description": self.description, "monitor": self.is_monitor}
 
 
-def list_audio_sources() -> list[AudioSource]:
+def _is_anycam_virtual_audio(name: str, description: str = "") -> bool:
+    """True when a PipeWire/PulseAudio node is AnyCam's own virtual mic or internal bus."""
+    low_name = (name or "").strip().lower()
+    low_desc = (description or "").strip().lower()
+    if low_name.startswith(("anycam-microphone", "anycam_microphone", "anycam-vmic", "anycam_vmic")):
+        return True
+    if low_desc in ("anycam microphone", "anycam microphone bus", "anycam virtual mic", "anycam mic bus"):
+        return True
+    return False
+
+
+def list_audio_sources(*, include_virtual: bool = False) -> list[AudioSource]:
     code, out = _run_stdout(["pactl", "-f", "json", "list", "sources"])
     if code != 0:
         return []
@@ -439,6 +450,8 @@ def list_audio_sources() -> list[AudioSource]:
             continue
         if not isinstance(description, str):
             description = ""
+        if not include_virtual and _is_anycam_virtual_audio(name, description):
+            continue
         is_monitor = (
             props.get("device.class") == "monitor"
             or name.endswith(".monitor")
@@ -448,7 +461,7 @@ def list_audio_sources() -> list[AudioSource]:
     return sources
 
 
-def list_audio_sinks() -> list[AudioSource]:
+def list_audio_sinks(*, include_virtual: bool = False) -> list[AudioSource]:
     """Playback devices (for the audio monitor); empty when pactl cannot list them."""
     code, out = _run_stdout(["pactl", "-f", "json", "list", "sinks"])
     if code != 0:
@@ -459,12 +472,18 @@ def list_audio_sinks() -> list[AudioSource]:
         return []
     if not isinstance(data, list):
         return []
-    return [AudioSource(name=item.get("name", ""),
-                        description=item.get("description", "")
-                        if isinstance(item.get("description"), str) else "",
-                        is_monitor=False)
-            for item in data if isinstance(item, dict) and isinstance(item.get("name"), str)
-            and item.get("name")]
+    sinks = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name", "")
+        if not isinstance(name, str) or not name:
+            continue
+        description = item.get("description", "") if isinstance(item.get("description"), str) else ""
+        if not include_virtual and _is_anycam_virtual_audio(name, description):
+            continue
+        sinks.append(AudioSource(name=name, description=description, is_monitor=False))
+    return sinks
 
 
 def microphone() -> str:
@@ -473,10 +492,14 @@ def microphone() -> str:
         return env
     sources = list_audio_sources()
     for source in sources:
+        if _is_anycam_virtual_audio(source.name, source.description):
+            continue
         desc = (source.description or "").lower()
         if not source.is_monitor and any(k in desc for k in ("microphone", "mic", "yeti", "streamcam")):
             return source.name
     for source in sources:
+        if _is_anycam_virtual_audio(source.name, source.description):
+            continue
         if not source.is_monitor:
             return source.name
     return ""

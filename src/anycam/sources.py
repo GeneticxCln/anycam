@@ -1066,6 +1066,113 @@ def _crop_chain(layer, width: int, height: int,
 
 
 _VIDEO_SIZE_CACHE: dict[tuple[str, float], tuple[int, int]] = {}
+_AUDIO_PROBE_CACHE: dict[tuple[str, float], bool] = {}
+_PROBE_CACHE_MAX = 256
+_NVDEC_CHECKED = False
+
+
+def _nvdec_works() -> bool:
+    """Return True iff NVIDIA libnvcuvid can actually initialize an H.264 decoder."""
+    import ctypes
+
+    try:
+        cuda = ctypes.CDLL("libcuda.so.1")
+        cuvid = ctypes.CDLL("libnvcuvid.so.1")
+    except OSError:
+        return False
+    if cuda.cuInit(0) != 0:
+        return False
+    dev = ctypes.c_int(0)
+    if cuda.cuDeviceGet(ctypes.byref(dev), 0) != 0:
+        return False
+    ctx = ctypes.c_void_p()
+    if cuda.cuCtxCreate_v2(ctypes.byref(ctx), 0, dev) != 0:
+        return False
+    try:
+        class _CuvidCaps(ctypes.Structure):
+            _fields_ = [
+                ("eCodecType", ctypes.c_int),
+                ("eChromaFormat", ctypes.c_int),
+                ("nBitDepthMinus8", ctypes.c_uint),
+                ("reserved1", ctypes.c_uint * 3),
+                ("bIsSupported", ctypes.c_ubyte),
+                ("nNumNVDECs", ctypes.c_ubyte),
+                ("nOutputFormatMask", ctypes.c_ushort),
+                ("nMaxWidth", ctypes.c_uint),
+                ("nMaxHeight", ctypes.c_uint),
+                ("nMaxMBCount", ctypes.c_uint),
+                ("nMinWidth", ctypes.c_ushort),
+                ("nMinHeight", ctypes.c_ushort),
+                ("bIsHistogramSupported", ctypes.c_ubyte),
+                ("nCounterBitDepth", ctypes.c_ubyte),
+                ("nMaxHistogramBins", ctypes.c_ushort),
+                ("reserved3", ctypes.c_uint * 10),
+            ]
+
+        caps = _CuvidCaps(eCodecType=4, eChromaFormat=1, nBitDepthMinus8=0)
+        return cuvid.cuvidGetDecoderCaps(ctypes.byref(caps)) == 0 and bool(caps.bIsSupported)
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        try:
+            cuda.cuCtxDestroy_v2(ctx)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def ensure_working_video_decoders() -> None:
+    """Demote GStreamer NVDEC decoders if libnvcuvid cannot initialize.
+
+    ``gst-plugins-bad`` ranks ``nvh264dec``/``nvh265dec`` above ``avdec_h264``
+    even when the NVIDIA kernel module and userspace library are out of sync
+    (e.g. after a driver update before reboot) or CUDA is unavailable.  Demoting
+    non-functional NVDEC factories lets ``decodebin`` and ``GstPbutils.Discoverer``
+    fall back transparently to working software/VA-API decoders.
+    """
+    global _NVDEC_CHECKED
+    if _NVDEC_CHECKED:
+        return
+    _NVDEC_CHECKED = True
+    reg = Gst.Registry.get()
+    if reg is None:
+        return
+    feats = [
+        f for f in reg.get_feature_list_by_plugin("nvcodec")
+        if isinstance(f, Gst.ElementFactory)
+        and "Decoder" in (f.get_metadata("klass") or "")
+        and f.get_rank() > int(Gst.Rank.NONE)
+    ]
+    if feats and not _nvdec_works():
+        for feat in feats:
+            feat.set_rank(Gst.Rank.NONE)
+
+
+def _cache_put(cache: dict, key, value) -> None:
+    if len(cache) >= _PROBE_CACHE_MAX:
+        cache.pop(next(iter(cache)))
+    cache[key] = value
+
+
+def _gst_discover_video(source: Path) -> tuple[tuple[int, int] | None, bool | None]:
+    """Native GStreamer Discoverer fallback when ffprobe is missing or unavailable."""
+    ensure_working_video_decoders()
+    try:
+        gi.require_version("GstPbutils", "1.0")
+        from gi.repository import GstPbutils
+
+        disc = GstPbutils.Discoverer.new(2 * Gst.SECOND)
+        info = disc.discover_uri(source.resolve().as_uri())
+        vstreams = info.get_video_streams() or []
+        size = None
+        if vstreams:
+            w = int(vstreams[0].get_width())
+            h = int(vstreams[0].get_height())
+            if w > 0 and h > 0:
+                size = (w, h)
+        has_audio = bool(info.get_audio_streams())
+        return size, has_audio
+    except Exception:  # noqa: BLE001 - optional fallback
+        return None, None
 
 
 def video_size(path: str) -> tuple[int, int] | None:
@@ -1084,17 +1191,21 @@ def video_size(path: str) -> tuple[int, int] | None:
         proc = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(source)],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=2.5,
         )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                parts = line.strip().split("x")
+                if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                    size = (int(parts[0]), int(parts[1]))
+                    _cache_put(_VIDEO_SIZE_CACHE, key, size)
+                    return size
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    for line in proc.stdout.splitlines():
-        parts = line.strip().split("x")
-        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-            size = (int(parts[0]), int(parts[1]))
-            _VIDEO_SIZE_CACHE[key] = size
+        size, has_audio = _gst_discover_video(source)
+        if has_audio is not None:
+            _cache_put(_AUDIO_PROBE_CACHE, key, has_audio)
+        if size is not None:
+            _cache_put(_VIDEO_SIZE_CACHE, key, size)
             return size
     return None
 
@@ -1157,9 +1268,6 @@ def is_mjpeg_stream(url: str, timeout: float = 3.0) -> bool:
     return found
 
 
-_AUDIO_PROBE_CACHE: dict[tuple[str, float], bool] = {}
-
-
 def video_has_audio(path: str) -> bool:
     """Whether a video file carries an audio stream (probed once per file version)."""
     import subprocess
@@ -1176,11 +1284,14 @@ def video_has_audio(path: str) -> bool:
         proc = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
              "stream=codec_type", "-of", "csv=p=0", str(source)],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=2.5)
         found = proc.returncode == 0 and "audio" in proc.stdout
     except (OSError, subprocess.TimeoutExpired):
-        found = False
-    _AUDIO_PROBE_CACHE[key] = found
+        size, discovered = _gst_discover_video(source)
+        if size is not None:
+            _cache_put(_VIDEO_SIZE_CACHE, key, size)
+        found = bool(discovered)
+    _cache_put(_AUDIO_PROBE_CACHE, key, found)
     return found
 
 
@@ -1247,6 +1358,7 @@ def image_chain(path: str, width: int, height: int, fps: int, layer=None,
 
 
 def file_video_chain(path: str, width: int, height: int, fps: int, layer=None) -> SourceChain:
+    ensure_working_video_decoders()
     chain = SourceChain()
     src = make("filesrc", location=str(Path(path).expanduser()))
     chain.add(src)
@@ -1508,6 +1620,7 @@ def animation_chain(preset: str, width: int, height: int, fps: int,
 ANIMATED_KINDS = (
     "text", "ticker", "lower_third", "gif", "drawing", "particles",
     "clock", "timer", "social", "goal", "counter", "now_playing", "qr",
+    "alert_banner", "live_badge", "visualizer", "disco_ball", "countdown_banner",
 )
 
 
@@ -1563,6 +1676,26 @@ def animated_chain(layer, width: int, height: int, fps: int, *,
         generator = widgets.QrWidget(width, height, wd, layer.color, layer.background)
         size = (width, height)
         fps = min(int(fps), 6)
+    elif kind == "alert_banner":
+        generator = widgets.AlertBannerWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 24)
+    elif kind == "live_badge":
+        generator = widgets.LiveBadgeWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 24)
+    elif kind == "visualizer":
+        generator = widgets.VisualizerWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 30)
+    elif kind == "disco_ball":
+        generator = widgets.DiscoBallWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 30)
+    elif kind == "countdown_banner":
+        generator = widgets.EventCountdownWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 15)
     elif kind == "particles":
         from . import particles
         generator, size = particles.make(layer.source, width, height)

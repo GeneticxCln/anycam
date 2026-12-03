@@ -1,6 +1,6 @@
 # Maintainer: AnyCam contributors
 pkgname=anycam
-pkgver=1.9.1
+pkgver=1.10.0
 pkgrel=1
 pkgdesc='Linux-native virtual camera studio'
 arch=('any')

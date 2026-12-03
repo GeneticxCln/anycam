@@ -2,6 +2,23 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.10.0 - 2026-12-03
+
+- **Persistent Virtual Microphone (`VirtualMicOutput`) & echo-free routing:**
+  - Replaced in-pipeline `pipewiresink mode=provide` (which dropped ~26% of frames and disconnected calls on every canvas rebuild) with a session-owned `VirtualMicOutput` (`src/anycam/engine/outputs/vmic.py`) using PipeWire `pw-loopback` (`Audio/Sink/Internal` hidden bus → `Audio/Source` public microphone with zero speaker clutter, 0% dropouts, and `PR_SET_PDEATHSIG` crash-safe cleanup), plus automatic PulseAudio (`module-null-sink` + `module-remap-source`) fallback.
+  - Added self-feedback loop filtering in `config.list_audio_sources()`, `list_audio_sinks()`, and `microphone()` so AnyCam never selects its own virtual mic or internal bus as an input or monitor.
+  - Added live zero-rebuild **VMic** toggle pill in the bottom Audio Mixer dock, **Virtual mic feed** selector (`Mic + Music + Video (no Desktop)` default for zero call echo, `Microphone + Voice FX only`, `Full Master Mix`), Stereo/Mono format, custom device name, and `"virtual_mic"` in `anycam ctl state`.
+- **Isolated Studio Music Player (`MusicPlayer` + Music tab):**
+  - Moved background music playback into its own isolated GStreamer pipeline (`src/anycam/music.py`) bridged into the studio mixer via low-latency `interaudiosink`/`interaudiosrc` (`120 ms`), preventing corrupt/unsupported files from crashing or deadlocking the canvas and cutting stop latency from ~4.2 s to ~0.2 s.
+  - Added a dedicated **Music** inspector tab and 7th left-rail icon (`src/anycam/ui/music_panel.py`) with live zero-rebuild Play/Pause/Stop/Next/Prev/Seek, queue reordering, stream URL support, Shuffle, Repeat (`All` / `One` / `Off`), music-only **Speakers** monitor (with desktop-feedback and Master-Monitor double-audio guards), and live ID3/Vorbis tag sync to `NowPlayingWidget`.
+- **Video File Playback Overhaul:**
+  - Added canvas-capped RGBA decode sizing (`_capped_video_size`), extra-pad draining to `fakesink`, native `GstPbutils.Discoverer` fallback when `ffprobe` is absent, bounded probe caches, automatic NVDEC fallback (`ensure_working_video_decoders()`) when NVIDIA `libnvcuvid` fails, instant decoder teardown on layer removal, low-latency video audio (`120 ms`), zero-rebuild playlist add/clear, live video transport controls (Play/Pause, frame-accurate Seek, Restart, Loop toggle, live `Replace video file…`), and automatic on-canvas error cards for corrupt clips.
+- **Fireworks, Laser & Disco Animations, Audio-Reactive Widgets & Native Background Opacity:**
+  - Upgraded **New Year's Fireworks** (7 shell shapes, 5 palettes, grand finale) and added 17 new festive, party, laser, and disco animations (`laser-fan`, `laser-strobe`, `disco-lights`, `laser-tunnel`, `laser-grid`, `champagne-fizz`, `confetti-cannon`, `aurora-ribbons`, `neon-pulse-rings`, `golden-bokeh`, `starfield-warp`, `sakura-gust`, and more) in `src/anycam/particles.py`.
+  - Added 5 new animated widgets (`AlertBannerWidget`, `LiveBadgeWidget`, Cava audio-reactive `VisualizerWidget`, audio-reactive 3D `DiscoBallWidget`, `EventCountdownWidget`), 7 geometric card shapes, 8 color palettes, live audio-level feeding from `AnyCamEngine`, and a **Bg opacity (`0–100%`)** slider across all native widgets and all Rich Text card styles so widgets blend natively over video.
+- **Software OpenGL (`llvmpipe`) Protection:**
+  - Added `gl_renderer()` / `software_gl_renderer()` detection across GPU canvas, GPU preview, and VCam GL conversion so systems falling back to CPU software OpenGL (`llvmpipe`/`softpipe`/`swrast`/`lavapipe`/`swiftshader`) automatically use the fast CPU compositor instead of freezing on software GL threads.
+
 ## 1.9.1 - 2026-12-02
 
 - **PipeWire virtual camera & libwebrtc compatibility:**

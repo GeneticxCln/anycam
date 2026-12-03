@@ -465,6 +465,14 @@ class ProjectIOMixin:
             quietly(spin, lambda w, f=field: w.setValue(int(getattr(audio, f))))
         quietly(self.monitor_combo, lambda w: w.setCurrentIndex(max(0, w.findData(audio.monitor_device))))
         quietly(self.virtual_mic_check, lambda w: w.setChecked(audio.virtual_mic))
+        if hasattr(self, "vmic_route_combo"):
+            quietly(self.vmic_route_combo, lambda w: w.setCurrentIndex(
+                max(0, w.findData(getattr(audio, "virtual_mic_route", "no_desktop")))))
+        if hasattr(self, "vmic_channels_combo"):
+            quietly(self.vmic_channels_combo, lambda w: w.setCurrentIndex(
+                max(0, w.findData(1 if int(getattr(audio, "virtual_mic_channels", 2) or 2) == 1 else 2))))
+        if hasattr(self, "vmic_name_edit"):
+            quietly(self.vmic_name_edit, lambda w: w.setText(str(getattr(audio, "virtual_mic_name", "") or "")))
         quietly(self.media_loop_check, lambda w: w.setChecked(audio.media_loop))
         quietly(self.media_shuffle_check, lambda w: w.setChecked(audio.media_shuffle))
         self.music_list.clear()
@@ -477,3 +485,5 @@ class ProjectIOMixin:
             self._phone_service.control_enabled = bool(out.phone_control)
         if hasattr(self, "_sync_dock_audio_controls"):
             self._sync_dock_audio_controls()
+        if hasattr(self, "_sync_music_ui"):
+            self._sync_music_ui()

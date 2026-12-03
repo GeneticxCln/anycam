@@ -47,9 +47,10 @@ from .engine_control import EngineMixin  # noqa: E402
 from .desktop import DesktopMixin  # noqa: E402
 from .phone import PhoneMixin  # noqa: E402
 from .widgets_panel import WidgetsPanelMixin  # noqa: E402
+from .music_panel import MusicPanelMixin  # noqa: E402
 
 
-class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, PhoneMixin,
+class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, MusicPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, PhoneMixin,
                   QMainWindow):
     """The standalone studio window."""
 
@@ -103,6 +104,7 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
         self._recorder: Recorder | None = None
         self._recording_path = ""
         self._vcam_output: VcamOutput | None = None
+        self._vmic_output = None
         # Set when a GPU canvas graph failed to start; the session stays on
         # the CPU compositor until the setting is changed.
         self._gpu_canvas_failed = False
@@ -367,6 +369,9 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
             if layer.kind == "camera":
                 controls = menu.addAction("Camera controls…")
                 controls.setData("camera-controls")
+            if layer.kind == "video":
+                replace = menu.addAction("Replace video file…")
+                replace.setData("replace-video")
             if layer.kind in ("screen", "video", "network", "camera"):
                 region = menu.addAction("Show only a region…")
                 region.setData("region")
@@ -406,6 +411,8 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
                 self.set_layer_locked(layer_id, not layer.locked)
         elif data == "camera-controls":
             self.open_camera_controls(layer_id)
+        elif data == "replace-video":
+            self.replace_video_layer(layer_id)
         elif data == "region":
             self.select_screen_region(layer_id)
         elif data == "duplicate":

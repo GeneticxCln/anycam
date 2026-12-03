@@ -91,6 +91,12 @@ def _probe_unavailable_reason() -> str:
         # between PySide6 and the plugin (GStreamer logs the exact symbol).
         return ("qml6glsink did not load; PySide6 and gst-plugin-qml6 must use "
                 "the same Qt (use the distribution's pyside6, not pip's)")
+    if requested() != "gpu":
+        from .engine.canvas_helpers import software_gl_renderer
+
+        sw = software_gl_renderer()
+        if sw:
+            return f"OpenGL is using CPU software renderer ({sw})"
     return ""
 
 

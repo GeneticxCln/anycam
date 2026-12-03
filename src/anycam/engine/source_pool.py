@@ -88,6 +88,11 @@ class Entry:
     screen_error: str = ""
     error: str = ""
     loops: int = 0
+    loop: bool = True
+    paused: bool = False
+    finished: bool = False
+    last_pos_s: float = 0.0
+    last_dur_s: float = 0.0
     frames: int = 0
     last_frame: float = 0.0
     # Set when the last ref was released; a screen capture stays alive until
@@ -171,28 +176,52 @@ def _link_all(elements: list[Gst.Element], dynamic_from: Gst.Element | None) -> 
             )
 
 
-def _on_pad_added(_bin, pad, target) -> None:
-    """Link the first video pad a decodebin exposes."""
+def _capped_video_size(native: tuple[int, int] | None, max_w: int, max_h: int) -> tuple[int, int]:
+    """Keep video decode RGBA frames within canvas bounds (avoids 4K CPU RGBA overhead)."""
+    cw, ch = max(2, int(max_w) // 2 * 2), max(2, int(max_h) // 2 * 2)
+    if not native or native[0] <= 0 or native[1] <= 0:
+        return (cw, ch)
+    nw, nh = int(native[0]), int(native[1])
+    if nw <= cw and nh <= ch:
+        return (max(2, nw // 2 * 2), max(2, nh // 2 * 2))
+    scale = min(cw / nw, ch / nh)
+    return (max(2, int(round(nw * scale)) // 2 * 2),
+            max(2, int(round(nh * scale)) // 2 * 2))
+
+
+def _drain_pad(pipeline: Gst.Pipeline, pad: Gst.Pad) -> None:
+    """Link an unused decodebin pad (subtitles, secondary audio, cover art) to fakesink."""
+    sink = Gst.ElementFactory.make("fakesink", None)
+    if sink is None:
+        return
+    sink.set_property("sync", False)
+    sink.set_property("async", False)
+    pipeline.add(sink)
+    sink.sync_state_with_parent()
+    sink_pad = sink.get_static_pad("sink")
+    if sink_pad is not None:
+        pad.link(sink_pad)
+
+
+def _on_decode_pad_added(_bin, pad, pipeline: Gst.Pipeline,
+                         video_target: Gst.Element,
+                         audio_head: Gst.Element | None) -> None:
+    """Route the first video & audio pads from decodebin and drain any extra streams."""
     caps = pad.get_current_caps() or pad.query_caps(None)
     if caps is None or caps.get_size() == 0:
         return
-    if not caps.get_structure(0).get_name().startswith(("video/", "image/")):
-        return
-    sink = target.get_static_pad("sink")
-    if sink is not None and not sink.is_linked():
-        pad.link(sink)
-
-
-def _on_audio_pad_added(_bin, pad, head) -> None:
-    """Link a decodebin's audio pad to the capture's audio branch."""
-    caps = pad.get_current_caps() or pad.query_caps(None)
-    if caps is None or caps.get_size() == 0:
-        return
-    if not caps.get_structure(0).get_name().startswith("audio/"):
-        return
-    sink = head.get_static_pad("sink")
-    if sink is not None and not sink.is_linked():
-        pad.link(sink)
+    media = caps.get_structure(0).get_name()
+    if media.startswith(("video/", "image/")):
+        sink = video_target.get_static_pad("sink")
+        if sink is not None and not sink.is_linked():
+            pad.link(sink)
+            return
+    elif media.startswith("audio/") and audio_head is not None:
+        sink = audio_head.get_static_pad("sink")
+        if sink is not None and not sink.is_linked():
+            pad.link(sink)
+            return
+    _drain_pad(pipeline, pad)
 
 
 def _gl_screen_available() -> bool:
@@ -514,7 +543,7 @@ class SourcePool:
                                           spec.fps) or mode
                 return (mode.width, mode.height)
             if spec.kind == "video":
-                return video_size(spec.source) or fallback
+                return _capped_video_size(video_size(spec.source), spec.width, spec.height)
         except Exception:  # noqa: BLE001 - a probe must never block a build
             pass
         return fallback
@@ -592,17 +621,22 @@ class SourcePool:
                           file=sys.stderr, flush=True)
                     self._schedule_restart(entry)
                 elif entry.spec.kind == "video" and not entry.error:
-                    # File video is the only repeatable capture.  Seek the
-                    # capture pipeline itself, so the canvas keeps the last
-                    # frame and never sees the end of the clip as black.
-                    if entry.pipeline.seek_simple(
-                        Gst.Format.TIME,
-                        Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
-                        0,
-                    ):
-                        entry.loops += 1
+                    if entry.loop:
+                        # File video loops seamlessly by seeking the capture
+                        # pipeline itself, so the canvas never flashes black.
+                        if entry.pipeline.seek_simple(
+                            Gst.Format.TIME,
+                            Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                            0,
+                        ):
+                            entry.loops += 1
+                            entry.finished = False
+                        else:
+                            entry.error = "video loop could not seek to the start"
                     else:
-                        entry.error = "video loop could not seek to the start"
+                        entry.finished = True
+                        entry.paused = True
+                        entry.pipeline.set_state(Gst.State.PAUSED)
                 elif entry.spec.kind == "network":
                     # A dropped stream ends the pipeline; the canvas would
                     # sit on the last frame for ever.
@@ -659,6 +693,94 @@ class SourcePool:
             entries = list(self._entries.values())
         return {entry.channel: entry.error for entry in entries if entry.error}
 
+    # ------------------------------------------------- live video transport
+    def set_entry_loop(self, spec: CaptureSpec, loop: bool) -> bool:
+        entry = self.entry(spec)
+        if entry is None:
+            return False
+        entry.loop = bool(loop)
+        return True
+
+    def play_entry(self, spec: CaptureSpec) -> bool:
+        entry = self.entry(spec)
+        if entry is None or entry.closed:
+            return False
+        with entry.lock:
+            if entry.finished:
+                entry.pipeline.seek_simple(
+                    Gst.Format.TIME,
+                    Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                    0,
+                )
+                entry.finished = False
+            entry.paused = False
+            entry.pipeline.set_state(Gst.State.PLAYING)
+        return True
+
+    def pause_entry(self, spec: CaptureSpec) -> bool:
+        entry = self.entry(spec)
+        if entry is None or entry.closed:
+            return False
+        with entry.lock:
+            entry.paused = True
+            entry.pipeline.set_state(Gst.State.PAUSED)
+        return True
+
+    def toggle_pause_entry(self, spec: CaptureSpec) -> str:
+        entry = self.entry(spec)
+        if entry is None or entry.closed:
+            return "stopped"
+        if entry.paused or entry.finished:
+            self.play_entry(spec)
+            return "playing"
+        self.pause_entry(spec)
+        return "paused"
+
+    def restart_entry(self, spec: CaptureSpec) -> bool:
+        entry = self.entry(spec)
+        if entry is None or entry.closed:
+            return False
+        with entry.lock:
+            entry.finished = False
+            entry.paused = False
+            entry.pipeline.set_state(Gst.State.PLAYING)
+            ok = bool(entry.pipeline.seek_simple(
+                Gst.Format.TIME,
+                Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                0,
+            ))
+            if ok:
+                entry.last_pos_s = 0.0
+            return ok
+
+    def seek_entry(self, spec: CaptureSpec, seconds: float) -> bool:
+        entry = self.entry(spec)
+        if entry is None or entry.closed:
+            return False
+        with entry.lock:
+            target_ns = max(0, int(float(seconds) * Gst.SECOND))
+            ok = bool(entry.pipeline.seek_simple(
+                Gst.Format.TIME,
+                Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                target_ns,
+            ))
+            if ok:
+                entry.last_pos_s = max(0.0, float(seconds))
+                entry.finished = False
+            return ok
+
+    def entry_position_duration(self, spec: CaptureSpec) -> tuple[float, float]:
+        entry = self.entry(spec)
+        if entry is None or entry.closed:
+            return 0.0, 0.0
+        ok_p, pos = entry.pipeline.query_position(Gst.Format.TIME)
+        ok_d, dur = entry.pipeline.query_duration(Gst.Format.TIME)
+        if ok_p and pos >= 0:
+            entry.last_pos_s = pos / float(Gst.SECOND)
+        if ok_d and dur > 0:
+            entry.last_dur_s = dur / float(Gst.SECOND)
+        return entry.last_pos_s, entry.last_dur_s
+
     # ------------------------------------------------------------------ build
     @staticmethod
     def _add_audio_branch(pipeline: Gst.Pipeline, channel: str, *,
@@ -692,14 +814,15 @@ class SourcePool:
         _link_all(built.elements, built.dynamic_from)
         if built.dynamic_from is not None:
             index = built.elements.index(built.dynamic_from)
-            built.dynamic_from.connect("pad-added", _on_pad_added,
-                                       built.elements[index + 1])
+            audio_head = None
             if built.audio and Gst.ElementFactory.find("interaudiosink") is not None:
                 # Pace file audio with its video instead of racing ahead to EOS.
-                head = self._add_audio_branch(
+                audio_head = self._add_audio_branch(
                     pipeline, audio_channel(channel),
                     sync=spec.kind in ("video", "file"))
-                built.dynamic_from.connect("pad-added", _on_audio_pad_added, head)
+            built.dynamic_from.connect(
+                "pad-added", _on_decode_pad_added,
+                pipeline, built.elements[index + 1], audio_head)
         entry = Entry(spec=spec, channel=channel, pipeline=pipeline,
                       source_size=built.size, camera_mode=built.camera_mode,
                       probe_error=built.probe_error)
@@ -811,7 +934,10 @@ class SourcePool:
 
     @staticmethod
     def _file(spec: CaptureSpec) -> _Built:
-        width, height = video_size(spec.source) or (max(2, spec.width), max(2, spec.height))
+        from .. import sources as _sources
+
+        _sources.ensure_working_video_decoders()
+        width, height = _capped_video_size(video_size(spec.source), spec.width, spec.height)
         decode = make("decodebin")
         elements: list[Gst.Element] = [
             make("filesrc", location=str(spec.source)),
@@ -835,6 +961,9 @@ class SourcePool:
 
     @staticmethod
     def _network(spec: CaptureSpec) -> _Built:
+        from .. import sources as _sources
+
+        _sources.ensure_working_video_decoders()
         width = max(2, spec.width)
         height = max(2, spec.height)
         if is_mjpeg_stream(spec.source) and Gst.ElementFactory.find("multipartdemux") is not None:

@@ -443,7 +443,11 @@ class VcamOutput:
 
     @staticmethod
     def _gl_available() -> bool:
-        """True when this GStreamer build ships the GL conversion trio."""
+        """True when this GStreamer build ships the GL conversion trio on hardware GL."""
+        from ..canvas_helpers import software_gl_renderer
+
+        if software_gl_renderer():
+            return False
         return all(Gst.ElementFactory.find(name) is not None
                    for name in GL_ELEMENTS)
 

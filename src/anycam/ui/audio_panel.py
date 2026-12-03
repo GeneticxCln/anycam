@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .. import config
@@ -179,14 +179,45 @@ class AudioPanelMixin:
         self.virtual_mic_check = QCheckBox(
             f"Virtual microphone (\u201c{audio_helpers.VIRTUAL_MIC_NAME}\u201d for other apps)")
         self.virtual_mic_check.setChecked(self.project.audio.virtual_mic)
-        self.virtual_mic_check.toggled.connect(self._audio_outputs_changed)
+        self.virtual_mic_check.toggled.connect(self._virtual_mic_toggled)
+
+        from ..engine.outputs.vmic import VIRTUAL_MIC_ROUTE_LABELS
+
+        self.vmic_route_combo = QComboBox()
+        for key, label in VIRTUAL_MIC_ROUTE_LABELS.items():
+            self.vmic_route_combo.addItem(label, key)
+        cur_route = getattr(self.project.audio, "virtual_mic_route", "no_desktop") or "no_desktop"
+        self.vmic_route_combo.setCurrentIndex(max(0, self.vmic_route_combo.findData(cur_route)))
+        self.vmic_route_combo.setToolTip(
+            "Choose what apps hear on AnyCam Microphone (exclude Desktop audio to prevent call echo)")
+        self.vmic_route_combo.currentIndexChanged.connect(self._vmic_route_changed)
+
+        self.vmic_channels_combo = QComboBox()
+        self.vmic_channels_combo.addItem("Stereo (2 ch)", 2)
+        self.vmic_channels_combo.addItem("Mono (1 ch)", 1)
+        cur_ch = 1 if int(getattr(self.project.audio, "virtual_mic_channels", 2) or 2) == 1 else 2
+        self.vmic_channels_combo.setCurrentIndex(max(0, self.vmic_channels_combo.findData(cur_ch)))
+        self.vmic_channels_combo.setToolTip("Mono is ideal for voice calls; Stereo preserves music width")
+        self.vmic_channels_combo.currentIndexChanged.connect(self._vmic_device_changed)
+
+        self.vmic_name_edit = QLineEdit(str(getattr(self.project.audio, "virtual_mic_name", "") or ""))
+        self.vmic_name_edit.setPlaceholderText(audio_helpers.VIRTUAL_MIC_NAME)
+        self.vmic_name_edit.setToolTip("Display name shown in Discord, Zoom, Meet, OBS, and system settings")
+        self.vmic_name_edit.editingFinished.connect(self._vmic_device_changed)
+
         self.audio_output_note = QLabel("")
         self.audio_output_note.setObjectName("muted")
         self.audio_output_note.setWordWrap(True)
         grid.addWidget(QLabel("Monitor"), 0, 0)
         grid.addWidget(self.monitor_combo, 0, 1)
         grid.addWidget(self.virtual_mic_check, 1, 0, 1, 2)
-        grid.addWidget(self.audio_output_note, 2, 0, 1, 2)
+        grid.addWidget(QLabel("Virtual mic feed"), 2, 0)
+        grid.addWidget(self.vmic_route_combo, 2, 1)
+        grid.addWidget(QLabel("Virtual mic format"), 3, 0)
+        grid.addWidget(self.vmic_channels_combo, 3, 1)
+        grid.addWidget(QLabel("Virtual mic name"), 4, 0)
+        grid.addWidget(self.vmic_name_edit, 4, 1)
+        grid.addWidget(self.audio_output_note, 5, 0, 1, 2)
         return box
 
     def _voice_fx_changed(self, *_args) -> None:
@@ -209,6 +240,29 @@ class AudioPanelMixin:
         self.project.audio.virtual_mic = self.virtual_mic_check.isChecked()
         self._mark_dirty()
         if self.engine is not None:
+            self.restart_engine()
+
+    def _virtual_mic_toggled(self, checked: bool) -> None:
+        if hasattr(self, "toggle_virtual_mic"):
+            self.toggle_virtual_mic(bool(checked))
+        else:
+            self._audio_outputs_changed()
+
+    def _vmic_route_changed(self, *_args) -> None:
+        self.project.audio.virtual_mic_route = str(self.vmic_route_combo.currentData() or "no_desktop")
+        self._mark_dirty()
+        if hasattr(self, "_apply_virtual_mic_settings"):
+            self._apply_virtual_mic_settings(device_changed=False)
+        elif self.engine is not None and self.project.audio.virtual_mic:
+            self.restart_engine()
+
+    def _vmic_device_changed(self, *_args) -> None:
+        self.project.audio.virtual_mic_channels = 1 if int(self.vmic_channels_combo.currentData() or 2) == 1 else 2
+        self.project.audio.virtual_mic_name = self.vmic_name_edit.text().strip()[:48]
+        self._mark_dirty()
+        if hasattr(self, "_apply_virtual_mic_settings"):
+            self._apply_virtual_mic_settings(device_changed=True)
+        elif self.engine is not None and self.project.audio.virtual_mic:
             self.restart_engine()
 
     def update_audio_meters(self) -> None:
@@ -236,6 +290,10 @@ class AudioPanelMixin:
             text = "  ·  ".join(notes)
             if self.audio_output_note.text() != text:
                 self.audio_output_note.setText(text)
+        if hasattr(self, "_poll_music_ui"):
+            self._poll_music_ui()
+        if hasattr(self, "_poll_video_ui"):
+            self._poll_video_ui()
 
     def _refresh_mics(self) -> None:
         current = self.mic_combo.currentData() or self.project.audio.mic_device
@@ -322,20 +380,34 @@ class AudioPanelMixin:
         if hasattr(self, "media_gain_label"):
             self.media_gain_label.setText(f"{value:+d} dB")
         self._mark_dirty()
-        if self.engine is not None and self.engine.media_volume is not None:
+        if self.engine is not None and hasattr(self.engine, "set_media_gain"):
+            self.engine.set_media_gain(float(value))
+        elif self.engine is not None and self.engine.media_volume is not None:
             self.engine.media_volume.set_property("volume", 10 ** (value / 20.0))
         if hasattr(self, "_sync_dock_audio_controls"):
             self._sync_dock_audio_controls()
 
     def _pick_media(self) -> None:
+        from .. import music
+
         path, _ = QFileDialog.getOpenFileName(
-            self, "Choose audio", "", "Audio (*.wav *.mp3 *.ogg *.flac *.m4a *.aac)")
+            self, "Choose audio", "", music.AUDIO_FILE_FILTER)
         if path:
+            self.media_edit.blockSignals(True)
             self.media_edit.setText(path)
+            self.media_edit.blockSignals(False)
             self.project.audio.media_file = path
             self._mark_dirty()
+            if hasattr(self, "_maybe_enable_interactive_speakers"):
+                self._maybe_enable_interactive_speakers()
             if self.engine is not None:
-                self.restart_engine()
+                if getattr(self.engine, "music_player", None) is not None:
+                    tracks = [path, *self.project.audio.media_playlist]
+                    self.engine.music_set_tracks(tracks, autoplay=True, start_index=0)
+                else:
+                    self.restart_engine()
+            if hasattr(self, "_sync_music_ui"):
+                self._sync_music_ui()
 
     def toggle_mic_mute(self) -> None:
         muted = not self.project.audio.mic_muted

@@ -13,7 +13,7 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import Gst  # noqa: E402
 
-from .. import config, overlay  # noqa: E402
+from .. import config, overlay, widgets  # noqa: E402
 from .. import geometry
 from . import transitions
 from ..geometry import box_pixels, clamp  # noqa: E402
@@ -268,6 +268,8 @@ class LayerMixin:
             entry = None
             if layer.visible:
                 entry = self.pool.acquire(spec)
+                if layer.kind == "video":
+                    entry.loop = bool(getattr(layer, "loop", True))
                 self._specs.append(spec)
                 self._layer_acquired.add(layer.id)
                 source_size = entry.source_size
@@ -316,14 +318,21 @@ class LayerMixin:
             if crop != layer.crop:
                 source_layer = copy.copy(layer)
                 source_layer.crop = crop
+            player = getattr(self, "music_player", None)
+            active_media = (player.current_path if player is not None and player.current_path
+                            else str(getattr(self.project.audio, "media_file", "") or ""))
             chain = build_chain(
                 source_layer, box[2], box[3], self.fps, self.screen_node,
                 screen_fd=self.screen_fds.get(layer.id),
                 canvas=(self.canvas_w, self.canvas_h),
                 screen_size=self.screen_sizes.get(layer.id),
                 screen_flip=self.project.output.screen_flip,
-                media_file=str(getattr(self.project.audio, "media_file", "") or ""),
+                media_file=active_media,
             )
+            if layer.kind == "now_playing" and player is not None and getattr(chain, "control", None) is not None:
+                title, artist, _p = player.current_metadata()
+                if title and hasattr(chain.control, "set_music_track"):
+                    chain.control.set_music_track(title, artist)
             self._watch_source_size(chain, layer)
             mode = getattr(chain, "camera_mode", None)
             if mode is not None:
@@ -530,11 +539,20 @@ class LayerMixin:
         elif layer.kind == "timer":
             finish_text = str(wd.get("finish_text") or "")
             control.reconfigure(layer.source, layer.color, layer.background, finish_text=finish_text)
-        elif layer.kind in ("social", "goal", "counter", "now_playing", "qr"):
+        elif layer.kind in widgets.NATIVE_WIDGET_KINDS:
             merged = dict(wd)
             if layer.kind == "now_playing" and not merged.get("fallback_track"):
-                merged["fallback_track"] = str(getattr(self.project.audio, "media_file", "") or "")
+                player = getattr(self, "music_player", None)
+                merged["fallback_track"] = (
+                    player.current_path if player is not None and player.current_path
+                    else str(getattr(self.project.audio, "media_file", "") or "")
+                )
             control.reconfigure(merged, layer.color, layer.background)
+            if layer.kind == "now_playing":
+                player = getattr(self, "music_player", None)
+                if player is not None and hasattr(control, "set_music_track"):
+                    title, artist, _p = player.current_metadata()
+                    control.set_music_track(title, artist)
         else:
             return False
         return True
@@ -588,6 +606,8 @@ class LayerMixin:
                       file=sys.stderr, flush=True)
                 return False
             self._record_camera_mode(layer_id, entry)
+            if layer.kind == "video":
+                entry.loop = bool(getattr(layer, "loop", True))
             self._specs.append(spec)
             self._layer_acquired.add(layer_id)
             old_size = self.layer_sources.get(layer_id)
@@ -755,9 +775,11 @@ class LayerMixin:
             self.resume_vcam()
             return
         spec = self._layer_specs.get(layer_id)
-        if spec is not None and pin:
-            # Pin before set_layer_visible releases this layer's reference:
-            # the capture pipeline keeps running for the app lifetime.
+        if spec is not None and pin and spec.kind != "video":
+            # Pin live/hardware/network captures so a quick undo/re-add avoids
+            # reopening the camera or reconnecting RTSP.  Never pin file videos:
+            # keeping a deleted video decoder PLAYING for 30 s wastes CPU, RAM
+            # and GPU slots.
             self.pool.pin(spec)
         # set_layer_visible released this layer's own reference and dropped
         # exactly one entry from _specs.  Removing another here would take a
@@ -1143,3 +1165,127 @@ class LayerMixin:
                 pad.set_property(name, value)
         # A cover window follows the box's shape.
         self.set_layer_framing(layer_id)
+
+    # ------------------------------------------------- live video file controls
+    def _video_spec(self, layer_id: str):
+        spec = self._layer_specs.get(layer_id)
+        if spec is not None and spec.kind == "video":
+            return spec
+        return None
+
+    def video_play(self, layer_id: str) -> bool:
+        spec = self._video_spec(layer_id)
+        return False if spec is None else self.pool.play_entry(spec)
+
+    def video_pause(self, layer_id: str) -> bool:
+        spec = self._video_spec(layer_id)
+        return False if spec is None else self.pool.pause_entry(spec)
+
+    def video_toggle_pause(self, layer_id: str) -> str:
+        spec = self._video_spec(layer_id)
+        return "stopped" if spec is None else self.pool.toggle_pause_entry(spec)
+
+    def video_restart(self, layer_id: str) -> bool:
+        spec = self._video_spec(layer_id)
+        return False if spec is None else self.pool.restart_entry(spec)
+
+    def video_seek(self, layer_id: str, seconds: float) -> bool:
+        spec = self._video_spec(layer_id)
+        return False if spec is None else self.pool.seek_entry(spec, seconds)
+
+    def video_set_loop(self, layer_id: str, loop: bool) -> bool:
+        layer = self._find_layer(layer_id)
+        if layer is not None and layer.kind == "video":
+            layer.loop = bool(loop)
+        spec = self._video_spec(layer_id)
+        return False if spec is None else self.pool.set_entry_loop(spec, bool(loop))
+
+    def video_status(self, layer_id: str) -> dict:
+        layer = self._find_layer(layer_id)
+        spec = self._video_spec(layer_id)
+        if layer is None or layer.kind != "video":
+            return {"state": "stopped", "pos_s": 0.0, "dur_s": 0.0,
+                    "loop": True, "error": "", "source": ""}
+        if spec is None:
+            return {"state": "stopped", "pos_s": 0.0, "dur_s": 0.0,
+                    "loop": bool(getattr(layer, "loop", True)),
+                    "error": "", "source": layer.source}
+        entry = self.pool.entry(spec)
+        if entry is None:
+            return {"state": "stopped", "pos_s": 0.0, "dur_s": 0.0,
+                    "loop": bool(getattr(layer, "loop", True)),
+                    "error": "", "source": layer.source}
+        pos_s, dur_s = self.pool.entry_position_duration(spec)
+        state = "paused" if (entry.paused or entry.finished) else "playing"
+        return {
+            "state": state,
+            "pos_s": pos_s,
+            "dur_s": dur_s,
+            "loop": bool(entry.loop),
+            "error": entry.error,
+            "source": layer.source,
+        }
+
+    def replace_video_source(self, layer_id: str, new_path: str) -> bool:
+        """Swap a video layer's file live without rebuilding the canvas.
+
+        Returns False if the studio must rebuild (e.g. engine stopped, or the
+        new video has audio while no audio mixer was built yet).
+        """
+        if self.pipeline is None or self.compositor is None or self._stopped:
+            return False
+        layer = self._find_layer(layer_id)
+        if layer is None or layer.kind != "video":
+            return False
+        from .. import sources as sources_mod
+
+        if self.audio_mixer is None and sources_mod.video_has_audio(new_path):
+            layer.source = new_path
+            layer.name = Path(new_path).stem or layer.name
+            return False
+        was_visible = bool(layer.visible)
+        getattr(self, "_video_error_cards", set()).discard(layer_id)
+        self.detach_layer(layer_id, pin=False)
+        layer.source = new_path
+        layer.name = Path(new_path).stem or layer.name
+        layer.visible = was_visible
+        ok = self.add_layer(layer)
+        if ok:
+            self.refresh_layer_order()
+        return ok
+
+    def mark_video_error_card(self, layer_id: str, reason: str) -> bool:
+        """Replace a corrupt/unreadable video layer's pad with an error card live."""
+        if self.pipeline is None or self.compositor is None or self._stopped:
+            return False
+        layer = self._find_layer(layer_id)
+        if layer is None or layer.kind != "video":
+            return False
+        if not hasattr(self, "_video_error_cards"):
+            self._video_error_cards: set[str] = set()
+        if layer_id in self._video_error_cards:
+            return True
+        self._video_error_cards.add(layer_id)
+        was_visible = bool(layer.visible)
+        box = self._box_pixels(layer)
+        self.detach_layer(layer_id, pin=False)
+        layer.visible = was_visible
+        png = overlay.render_media_error_card(
+            layer.name, f"{layer.source} ({reason.splitlines()[0][:80]})",
+            box[2], box[3],
+        )
+        note = f"{layer.name}: {reason.splitlines()[0][:120]}"
+        if note not in self.report.media_errors:
+            self.report.media_errors.append(note)
+        card_layer = Layer(
+            id=layer.id, kind="image", name=layer.name, source=str(png),
+            box=layer.box, alpha=layer.alpha, z=layer.z, visible=was_visible,
+        )
+        ordered = sorted(self.scene.layers, key=lambda item: item.z)
+        zorder = (ordered.index(layer) + 1) if layer in ordered else max(1, len(ordered))
+        try:
+            self._add_layer(card_layer, zorder)
+            self.refresh_layer_order()
+            return True
+        except Exception:  # noqa: BLE001 - keep other layers alive
+            return False

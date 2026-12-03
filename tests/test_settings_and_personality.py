@@ -154,7 +154,7 @@ def test_personality_tab_has_one_design_bubble_per_personality_and_persists(wind
 def test_obsidian_broadcast_pro_rail_and_audio_mixer_dock(window):
     win, app = window
     # Left icon rail stays two-way synced with side_tabs.
-    assert len(win._rail_tab_buttons) == win.side_tabs.count() == 6
+    assert len(win._rail_tab_buttons) == win.side_tabs.count() == 7
     win._rail_tab_buttons[1].click()
     app.processEvents()
     assert win.side_tabs.currentIndex() == 1

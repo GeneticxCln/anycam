@@ -138,6 +138,7 @@ class OutputsMixin:
         """True whenever any configured input, layer, output or recorder needs the audio mixer."""
         audio = self.project.audio
         if (self.audio_on or bool(audio.media_file) or bool(audio.media_playlist)
+                or bool(getattr(audio, "media_monitor", False))
                 or bool(audio.desktop_device) or bool(audio.monitor_device)
                 or bool(audio.virtual_mic)):
             return True
@@ -649,6 +650,89 @@ class OutputsMixin:
         report = self._run_with_ui(output.stop, allow_closing=True) or {}
         if isinstance(report, dict) and report.get("error"):
             self._status(str(report["error"]))
+
+    # ---------------------------------------- session-owned virtual microphone
+    def _start_vmic_output(self) -> bool:
+        """Start (or reuse) the persistent virtual microphone node across rebuilds."""
+        from ..engine.outputs.vmic import VirtualMicOutput
+
+        audio = self.project.audio
+        desc = str(getattr(audio, "virtual_mic_name", "") or "").strip() or "AnyCam Microphone"
+        channels = 1 if int(getattr(audio, "virtual_mic_channels", 2) or 2) == 1 else 2
+        output = getattr(self, "_vmic_output", None)
+        if output is not None and output.matches(desc, channels):
+            return True
+        if output is None:
+            output = VirtualMicOutput()
+            self._vmic_output = output
+        return output.start(desc, channels=channels)
+
+    def _finish_vmic_output(self) -> None:
+        output = getattr(self, "_vmic_output", None)
+        self._vmic_output = None
+        if output is None:
+            return
+        try:
+            output.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def toggle_virtual_mic(self, enabled: bool | None = None) -> bool:
+        """Turn the persistent virtual microphone on/off live with zero canvas rebuild."""
+        audio = self.project.audio
+        target = (not bool(audio.virtual_mic)) if enabled is None else bool(enabled)
+        audio.virtual_mic = target
+        self._mark_dirty()
+        if hasattr(self, "virtual_mic_check"):
+            self.virtual_mic_check.blockSignals(True)
+            self.virtual_mic_check.setChecked(target)
+            self.virtual_mic_check.blockSignals(False)
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
+        if self.engine is None:
+            if not target:
+                self._finish_vmic_output()
+            return target
+        if not target:
+            if hasattr(self.engine, "detach_vmic"):
+                self.engine.detach_vmic()
+            self._finish_vmic_output()
+            self._status("Virtual microphone off")
+            return False
+        if not self._start_vmic_output():
+            err = self._vmic_output.error if self._vmic_output is not None else "could not start virtual microphone"
+            if getattr(self.engine, "report", None) is not None:
+                self.engine.report.virtual_mic = ""
+                self.engine.report.virtual_mic_error = err
+            self._status(f"Virtual microphone unavailable: {err}")
+            return False
+        if getattr(self.engine, "audio_mixer", None) is not None and hasattr(self.engine, "attach_vmic"):
+            if self.engine.attach_vmic(self._vmic_output):
+                self._status(f"Virtual microphone live: {self._vmic_output.description}")
+                return True
+        self.restart_engine()
+        return True
+
+    def _apply_virtual_mic_settings(self, *, device_changed: bool = False) -> None:
+        """Apply virtual mic route/name/channel edits live without rebuilding the canvas."""
+        if not self.project.audio.virtual_mic or self.engine is None:
+            return
+        if device_changed:
+            if hasattr(self.engine, "detach_vmic"):
+                self.engine.detach_vmic()
+            if not self._start_vmic_output():
+                err = self._vmic_output.error if self._vmic_output is not None else "could not restart virtual mic"
+                if getattr(self.engine, "report", None) is not None:
+                    self.engine.report.virtual_mic = ""
+                    self.engine.report.virtual_mic_error = err
+                return
+        elif self._vmic_output is None or not self._vmic_output.active:
+            if not self._start_vmic_output():
+                return
+        if getattr(self.engine, "audio_mixer", None) is not None and hasattr(self.engine, "attach_vmic"):
+            self.engine.attach_vmic(self._vmic_output)
+        else:
+            self.restart_engine()
 
     # ---------------------------------------- on-demand loopback wake/sleep
     def _sync_vcam_consumer_monitor(self) -> None:

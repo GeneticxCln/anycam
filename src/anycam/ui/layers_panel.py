@@ -209,6 +209,48 @@ class LayersMixin:
         appearance_layout.addLayout(history_row, 4, 0, 1, 3)
         layout.addWidget(appearance)
 
+        video_box = QGroupBox("Video playback")
+        video_lay = QVBoxLayout(video_box)
+        video_lay.setSpacing(6)
+        self._video_seeking = False
+        v_seek_row = QHBoxLayout()
+        v_seek_row.setContentsMargins(0, 0, 0, 0)
+        self.video_pos_label = QLabel("00:00")
+        self.video_pos_label.setObjectName("muted")
+        self.video_seek_slider = QSlider(Qt.Orientation.Horizontal)
+        self.video_seek_slider.setRange(0, 1000)
+        self.video_seek_slider.setValue(0)
+        self.video_seek_slider.setAccessibleName("Video position")
+        self.video_seek_slider.sliderPressed.connect(self._video_seek_pressed)
+        self.video_seek_slider.sliderReleased.connect(self._video_seek_released)
+        self.video_dur_label = QLabel("00:00")
+        self.video_dur_label.setObjectName("muted")
+        v_seek_row.addWidget(self.video_pos_label)
+        v_seek_row.addWidget(self.video_seek_slider, 1)
+        v_seek_row.addWidget(self.video_dur_label)
+        video_lay.addLayout(v_seek_row)
+
+        v_btn_row = QHBoxLayout()
+        v_btn_row.setSpacing(4)
+        self.video_play_btn = QPushButton("⏸ Pause")
+        self.video_play_btn.clicked.connect(self._video_toggle_pause)
+        self.video_restart_btn = QPushButton("↺ Restart")
+        self.video_restart_btn.clicked.connect(self._video_restart)
+        self.video_loop_check = QCheckBox("Loop")
+        self.video_loop_check.setChecked(True)
+        self.video_loop_check.toggled.connect(self._video_loop_toggled)
+        self.video_replace_btn = QPushButton("Replace video…")
+        self.video_replace_btn.clicked.connect(lambda: self.replace_video_layer())
+        v_btn_row.addWidget(self.video_play_btn)
+        v_btn_row.addWidget(self.video_restart_btn)
+        v_btn_row.addWidget(self.video_loop_check)
+        v_btn_row.addWidget(self.video_replace_btn)
+        video_lay.addLayout(v_btn_row)
+        for widget in (self.video_seek_slider, self.video_play_btn, self.video_restart_btn,
+                       self.video_loop_check, self.video_replace_btn):
+            widget.setEnabled(False)
+        layout.addWidget(video_box)
+
         grid = QGridLayout()
         sources = (("Camera", "camera"), ("Test pattern", "test"),
                    ("Text", "text"), ("Logo", "logo"),
@@ -583,7 +625,16 @@ class LayersMixin:
                 attached = self.engine.add_layer(
                     layer, screen_fd=fd, screen_size=size)
             else:
-                attached = self.engine.add_layer(layer)
+                needs_mixer = False
+                if (layer.kind in ("video", "phone")
+                        and getattr(self.engine, "audio_mixer", None) is None):
+                    if layer.kind == "phone":
+                        needs_mixer = True
+                    else:
+                        from .. import sources as _sources
+
+                        needs_mixer = _sources.video_has_audio(layer.source)
+                attached = False if needs_mixer else self.engine.add_layer(layer)
             if not attached:
                 self.restart_engine()
         return layer
@@ -893,6 +944,120 @@ class LayersMixin:
         self.layer_volume_label.setText(f"{self.layer_volume_slider.value()}%")
         for widget in (self.layer_volume_slider, self.layer_mute_check):
             widget.blockSignals(False)
+        self._sync_video_controls(layer)
+
+    def _sync_video_controls(self, layer: Layer | None) -> None:
+        if not hasattr(self, "video_play_btn"):
+            return
+        is_video = layer is not None and layer.kind == "video"
+        for widget in (self.video_seek_slider, self.video_play_btn, self.video_restart_btn,
+                       self.video_loop_check, self.video_replace_btn):
+            widget.blockSignals(True)
+            widget.setEnabled(is_video)
+        if is_video:
+            self.video_loop_check.setChecked(bool(getattr(layer, "loop", True)))
+            st = (self.engine.video_status(layer.id)
+                  if self.engine is not None and hasattr(self.engine, "video_status") else None)
+            paused = st is not None and st.get("state") == "paused"
+            self.video_play_btn.setText("▶ Play" if paused else "⏸ Pause")
+        else:
+            self.video_seek_slider.setValue(0)
+            self.video_pos_label.setText("00:00")
+            self.video_dur_label.setText("00:00")
+            self.video_play_btn.setText("⏸ Pause")
+        for widget in (self.video_seek_slider, self.video_play_btn, self.video_restart_btn,
+                       self.video_loop_check, self.video_replace_btn):
+            widget.blockSignals(False)
+
+    def _poll_video_ui(self) -> None:
+        if not hasattr(self, "video_seek_slider") or self.engine is None:
+            return
+        if not hasattr(self.engine, "video_status"):
+            return
+        layer = self.preview.selected_layer() if hasattr(self, "preview") else None
+        if layer is None or layer.kind != "video":
+            return
+        from .. import music as _music
+
+        st = self.engine.video_status(layer.id)
+        pos_s, dur_s = float(st.get("pos_s", 0.0)), float(st.get("dur_s", 0.0))
+        self.video_pos_label.setText(_music.format_duration(pos_s))
+        self.video_dur_label.setText(_music.format_duration(dur_s))
+        self.video_play_btn.setText("▶ Play" if st.get("state") == "paused" else "⏸ Pause")
+        if not getattr(self, "_video_seeking", False):
+            self.video_seek_slider.blockSignals(True)
+            if dur_s > 0.1:
+                self.video_seek_slider.setValue(max(0, min(1000, int(round((pos_s / dur_s) * 1000)))))
+            else:
+                self.video_seek_slider.setValue(0)
+            self.video_seek_slider.blockSignals(False)
+
+    def _video_seek_pressed(self) -> None:
+        self._video_seeking = True
+
+    def _video_seek_released(self) -> None:
+        self._video_seeking = False
+        layer = self.preview.selected_layer()
+        if layer is None or layer.kind != "video" or self.engine is None:
+            return
+        dur_s = float(self.engine.video_status(layer.id).get("dur_s", 0.0))
+        if dur_s > 0.1:
+            self.engine.video_seek(layer.id, (self.video_seek_slider.value() / 1000.0) * dur_s)
+
+    def _video_toggle_pause(self) -> None:
+        layer = self.preview.selected_layer()
+        if layer is None or layer.kind != "video" or self.engine is None:
+            return
+        state = self.engine.video_toggle_pause(layer.id)
+        self.video_play_btn.setText("▶ Play" if state == "paused" else "⏸ Pause")
+
+    def _video_restart(self) -> None:
+        layer = self.preview.selected_layer()
+        if layer is None or layer.kind != "video" or self.engine is None:
+            return
+        self.engine.video_restart(layer.id)
+        self.video_play_btn.setText("⏸ Pause")
+
+    def _video_loop_toggled(self, checked: bool) -> None:
+        layer = self.preview.selected_layer()
+        if layer is None or layer.kind != "video":
+            return
+        layer.loop = bool(checked)
+        self._mark_dirty()
+        if self.engine is not None and hasattr(self.engine, "video_set_loop"):
+            self.engine.video_set_loop(layer.id, bool(checked))
+
+    def replace_video_layer(self, layer_id: str = "", path: str | None = None) -> bool:
+        """Replace a video layer's source file live without restarting the studio."""
+        layer = self.scene.layer(layer_id or self.preview.selected_id)
+        if layer is None or layer.kind != "video":
+            return False
+        if path is None:
+            picked, _ = QFileDialog.getOpenFileName(
+                self, "Replace video", "", "Video (*.mp4 *.mkv *.webm *.mov *.avi *.m4v)")
+            if not picked:
+                return False
+            path = picked
+        resolved = Path(path).expanduser()
+        if not resolved.exists():
+            self._status(f"Source file not found: {resolved}")
+            return False
+        before = self._layout_snapshot()
+        new_source = str(resolved)
+        if self.engine is not None and hasattr(self.engine, "replace_video_source"):
+            if not self.engine.replace_video_source(layer.id, new_source):
+                layer.source = new_source
+                layer.name = resolved.stem or layer.name
+                self.restart_engine()
+        else:
+            layer.source = new_source
+            layer.name = resolved.stem or layer.name
+        self._record_history(before)
+        self._refresh_layers()
+        self._mark_dirty()
+        self._sync_video_controls(layer)
+        self._status(f"Replaced video with {resolved.name}")
+        return True
 
     def _framing_changed(self, _value=None) -> None:
         """Fit, flip and rotation shape the chain, so they rebuild the layer."""

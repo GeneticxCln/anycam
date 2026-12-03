@@ -85,6 +85,11 @@ class EngineMixin:
                      else "virtual camera could not start")
             print(f"[vcam] {error}", file=sys.stderr, flush=True)
         vcam_output = self._vcam_output if self.vcam_on else None
+        if self.project.audio.virtual_mic and not self._start_vmic_output():
+            vmic_err = (self._vmic_output.error if self._vmic_output is not None
+                        else "virtual microphone could not start")
+            print(f"[vmic] {vmic_err}", file=sys.stderr, flush=True)
+        vmic_output = self._vmic_output if self.project.audio.virtual_mic else None
         # In crop mode the selected layer is built uncropped, so the editor's
         # window is drawn over the picture it is actually trimming.
         crop_preview = self.preview.selected_id if self.preview.edit_mode == "crop" else ""
@@ -102,6 +107,7 @@ class EngineMixin:
                 # v4l2sink, opening the loopback node as a second writer.
                 vcam=self.vcam_on and vcam_output is not None,
                 vcam_output=vcam_output,
+                vmic_output=vmic_output,
                 preview=True,
                 # A recording that has an audio track keeps it fed (silence if
                 # the microphone is off) so its muxer never waits on a dead pad.
@@ -336,6 +342,7 @@ class EngineMixin:
             ("engine", lambda: self.stop_engine() if self.engine is not None else None),
             ("recorder", self._finish_recorder),
             ("virtual camera", self._finish_vcam_output),
+            ("virtual microphone", self._finish_vmic_output),
             ("phone link", self._stop_phone_link),
             ("desktop integration", self._stop_desktop_integration),
             ("source pool", lambda: self._run_with_ui(self._source_pool.stop, allow_closing=True)),

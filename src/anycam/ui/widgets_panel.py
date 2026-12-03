@@ -53,6 +53,9 @@ def _widget_defaults(kind: str, *, vertical: bool = False) -> dict[str, Any]:
                     widget_data={
                         "prefix": "Follow",
                         "interval_s": 5.0,
+                        "shape": "glass",
+                        "bg_opacity": 58,
+                        "accent": "#FE2C55",
                         "handles": [
                             {"platform": "tiktok", "handle": "@yourhandle"},
                             {"platform": "youtube", "handle": "@yourchannel"},
@@ -62,16 +65,81 @@ def _widget_defaults(kind: str, *, vertical: bool = False) -> dict[str, Any]:
     elif kind == "goal":
         base.update(name="Follower Goal", source="Goal",
                     widget_data={"title": "Follower Goal", "current": 45, "target": 100,
-                                 "unit": "", "accent": "#22c55e"})
+                                 "unit": "", "accent": "#22c55e", "shape": "glass", "bg_opacity": 58})
     elif kind == "counter":
         base.update(name="Counter", source="Counter",
                     widget_data={"mode": "single", "label_a": "Wins", "value_a": 0,
-                                 "label_b": "Losses", "value_b": 0,
+                                 "label_b": "Losses", "value_b": 0, "shape": "glass", "bg_opacity": 58,
                                  "accent_a": "#38bdf8", "accent_b": "#f43f5e"})
     elif kind == "now_playing":
         base.update(name="Now Playing", source="Now Playing",
                     widget_data={"source": "auto", "title": "", "artist": "",
-                                 "accent": "#a855f7", "show_bars": True})
+                                 "accent": "#a855f7", "shape": "glass", "bg_opacity": 58, "show_bars": True})
+    elif kind == "alert_banner":
+        base.update(name="Celebration Alert", source="Alert",
+                    color="#fffbeb", background="#120d07eb",
+                    widget_data={
+                        "title": "HAPPY NEW YEAR!",
+                        "subtitle": "Welcome to the Celebration Stream",
+                        "icon": "★",
+                        "shape": "cut",
+                        "bg_opacity": 64,
+                        "accent": "#facc15",
+                        "accent2": "#f59e0b",
+                        "sparkles": True,
+                    })
+    elif kind == "live_badge":
+        base.update(name="Live Status Pill", source="LIVE",
+                    color="#fff1f2", background="#1a0b10eb",
+                    widget_data={
+                        "label": "LIVE",
+                        "detail": "ON AIR",
+                        "shape": "pill",
+                        "bg_opacity": 65,
+                        "accent": "#f43f5e",
+                        "accent2": "#fb7185",
+                        "pulse_speed": 1.2,
+                    })
+    elif kind == "visualizer":
+        base.update(name="Cava Visualizer", source="Visualizer",
+                    color="#ffffff", background="#0f141d00",
+                    widget_data={
+                        "mode": "cava",
+                        "shape": "minimal",
+                        "bg_opacity": 0,
+                        "accent": "#22d3ee",
+                        "accent2": "#e879f9",
+                        "bars": 22,
+                        "speed": 1.0,
+                        "audio_source": "auto",
+                        "reactivity": 1.25,
+                        "caption": "",
+                    })
+    elif kind == "disco_ball":
+        base.update(name="Disco Globe", source="Disco Globe",
+                    color="#ffffff", background="#0f141d00",
+                    widget_data={
+                        "shape": "minimal",
+                        "bg_opacity": 0,
+                        "accent": "#22d3ee",
+                        "accent2": "#f43f5e",
+                        "audio_source": "auto",
+                        "reactivity": 1.3,
+                        "spin_speed": 1.0,
+                        "light_rays": True,
+                    })
+    elif kind == "countdown_banner":
+        base.update(name="Event Countdown", source="Countdown",
+                    color="#fffbeb", background="#120d07eb",
+                    widget_data={
+                        "title": "NEW YEAR COUNTDOWN",
+                        "duration_s": 300,
+                        "finish_text": "HAPPY NEW YEAR!",
+                        "shape": "neon",
+                        "bg_opacity": 62,
+                        "accent": "#facc15",
+                        "accent2": "#f59e0b",
+                    })
     elif kind == "timer":
         base.update(name="Countdown 05:00", source="countdown:300",
                     widget_data={"finish_text": "STARTING SOON!"})
@@ -395,12 +463,16 @@ class WidgetsPanelMixin:
         btn.setIcon(self._swatch_icon(hex_color))
         btn.setToolTip(f"{label}: {hex_color}")
 
-        def _picked(new_hex: str) -> None:
+        def _set_color(new_hex: str) -> None:
             current[0] = new_hex
             btn.setIcon(self._swatch_icon(new_hex))
             btn.setToolTip(f"{label}: {new_hex}")
+
+        def _picked(new_hex: str) -> None:
+            _set_color(new_hex)
             on_change(new_hex)
 
+        btn.set_swatch_color = _set_color  # type: ignore[attr-defined]
         btn.clicked.connect(lambda: self._pick_color_into(current[0], _picked))
         return btn
 
@@ -462,9 +534,127 @@ class WidgetsPanelMixin:
             self._build_ticker_editor(lay, layer)
         elif kind == "qr":
             self._build_qr_editor(lay, layer)
+        elif kind == "alert_banner":
+            self._build_alert_banner_editor(lay, layer)
+        elif kind == "live_badge":
+            self._build_live_badge_editor(lay, layer)
+        elif kind == "visualizer":
+            self._build_visualizer_editor(lay, layer)
+        elif kind == "disco_ball":
+            self._build_disco_ball_editor(lay, layer)
+        elif kind == "countdown_banner":
+            self._build_countdown_banner_editor(lay, layer)
         elif kind == "web":
             self._build_web_editor(lay, layer)
         lay.addStretch(1)
+
+    def _add_shape_and_colors_controls(
+        self,
+        lay: QVBoxLayout,
+        layer: Layer,
+        *,
+        default_shape: str = "rounded",
+        accent_key: str = "accent",
+        accent_default: str = "#38bdf8",
+        accent2_key: str | None = None,
+        accent2_default: str = "#0ea5e9",
+    ) -> None:
+        """Shared Form + Color Palette + live swatch controls for broadcast widgets."""
+        wd = layer.widget_data
+        shape_row = QHBoxLayout()
+        shape_row.addWidget(QLabel("Form"))
+        shape_combo = QComboBox()
+        for key, lbl in widgets.WIDGET_SHAPES.items():
+            shape_combo.addItem(lbl, key)
+        cur_shape = str(wd.get("shape") or default_shape)
+        shape_combo.setCurrentIndex(max(0, shape_combo.findData(cur_shape)))
+        shape_combo.currentIndexChanged.connect(
+            lambda _i: (layer.widget_data.__setitem__("shape", str(shape_combo.currentData() or default_shape)),
+                        self._schedule_widget_live_update(layer, immediate=True)))
+        shape_row.addWidget(shape_combo, 1)
+        lay.addLayout(shape_row)
+
+        # Native-to-video Background Opacity slider (0% transparent .. 100% solid)
+        cur_bg_op = wd.get("bg_opacity")
+        if cur_bg_op is None:
+            parsed_bg = overlay.parse_color(layer.background, (15, 20, 29, 150))
+            cur_bg_op = int(round(parsed_bg[3] / 255.0 * 100.0))
+        else:
+            cur_bg_op = max(0, min(100, int(round(float(cur_bg_op)))))
+        op_row = QHBoxLayout()
+        op_row.addWidget(QLabel("Bg opacity"))
+        op_slider = QSlider(Qt.Orientation.Horizontal)
+        op_slider.setRange(0, 100)
+        op_slider.setValue(cur_bg_op)
+        op_slider.setToolTip("Background card opacity: 0% floats natively over video, 40–60% frosted glass, 100% solid")
+        op_lbl = QLabel(f"{cur_bg_op}%")
+        op_lbl.setObjectName("accent")
+        op_lbl.setFixedWidth(36)
+        op_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        def on_bg_opacity(val: int) -> None:
+            op_lbl.setText(f"{int(val)}%")
+            layer.widget_data["bg_opacity"] = int(val)
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        op_slider.valueChanged.connect(on_bg_opacity)
+        op_row.addWidget(op_slider, 1)
+        op_row.addWidget(op_lbl)
+        lay.addLayout(op_row)
+
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(QLabel("Palette"))
+        theme_combo = QComboBox()
+        theme_combo.addItem("Choose color theme…", "")
+        for key, pal in widgets.WIDGET_COLOR_THEMES.items():
+            theme_combo.addItem(pal["label"], key)
+        theme_row.addWidget(theme_combo, 1)
+        lay.addLayout(theme_row)
+
+        btn_text = self._color_swatch_button(
+            "Text", layer.color,
+            lambda c: (setattr(layer, "color", c), self._schedule_widget_live_update(layer, immediate=True)))
+        btn_card = self._color_swatch_button(
+            "Card", layer.background,
+            lambda c: (setattr(layer, "background", c), self._schedule_widget_live_update(layer, immediate=True)))
+        btn_acc = self._color_swatch_button(
+            "Accent", str(wd.get(accent_key) or accent_default),
+            lambda c: (layer.widget_data.__setitem__(accent_key, c),
+                       self._schedule_widget_live_update(layer, immediate=True)))
+        btn_acc2 = None
+        if accent2_key:
+            btn_acc2 = self._color_swatch_button(
+                "Accent 2", str(wd.get(accent2_key) or accent2_default),
+                lambda c: (layer.widget_data.__setitem__(accent2_key, c),
+                           self._schedule_widget_live_update(layer, immediate=True)))
+
+        col_row = QHBoxLayout()
+        col_row.setSpacing(4)
+        col_row.addWidget(btn_text)
+        col_row.addWidget(btn_card)
+        col_row.addWidget(btn_acc)
+        if btn_acc2 is not None:
+            col_row.addWidget(btn_acc2)
+        lay.addLayout(col_row)
+
+        def apply_palette(_i: int) -> None:
+            key = str(theme_combo.currentData() or "")
+            pal = widgets.WIDGET_COLOR_THEMES.get(key)
+            if not pal:
+                return
+            layer.color = pal["color"]
+            layer.background = pal["background"]
+            layer.widget_data[accent_key] = pal["accent"]
+            if accent2_key:
+                layer.widget_data[accent2_key] = pal["accent2"]
+            btn_text.set_swatch_color(layer.color)
+            btn_card.set_swatch_color(layer.background)
+            btn_acc.set_swatch_color(pal["accent"])
+            if btn_acc2 is not None:
+                btn_acc2.set_swatch_color(pal["accent2"])
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        theme_combo.currentIndexChanged.connect(apply_palette)
 
     # ------------------------------------------------- per-kind live editors
     def _build_text_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
@@ -570,16 +760,45 @@ class WidgetsPanelMixin:
         lay.addLayout(fx_row)
 
         col_row = QHBoxLayout()
-        col_row.addWidget(self._color_swatch_button(
+        btn_text_col = self._color_swatch_button(
             "Text color", layer.color,
-            lambda c: (setattr(layer, "color", c), self._schedule_widget_live_update(layer, immediate=True))))
-        col_row.addWidget(self._color_swatch_button(
+            lambda c: (setattr(layer, "color", c), self._schedule_widget_live_update(layer, immediate=True)))
+        btn_card_col = self._color_swatch_button(
             "Card color", layer.background,
-            lambda c: (setattr(layer, "background", c), self._schedule_widget_live_update(layer, immediate=True))))
-        col_row.addWidget(self._color_swatch_button(
+            lambda c: (setattr(layer, "background", c), self._schedule_widget_live_update(layer, immediate=True)))
+        btn_stroke_col = self._color_swatch_button(
             "Outline", layer.stroke_color,
-            lambda c: (setattr(layer, "stroke_color", c), self._schedule_widget_live_update(layer, immediate=True))))
+            lambda c: (setattr(layer, "stroke_color", c), self._schedule_widget_live_update(layer, immediate=True)))
+        col_row.addWidget(btn_text_col)
+        col_row.addWidget(btn_card_col)
+        col_row.addWidget(btn_stroke_col)
         lay.addLayout(col_row)
+
+        # Rich Text background card opacity (0% transparent .. 100% solid)
+        parsed_bg = overlay.parse_color(layer.background, (15, 20, 29, 204))
+        cur_pct = int(round(parsed_bg[3] / 255.0 * 100.0))
+        bg_op_row = QHBoxLayout()
+        bg_op_row.addWidget(QLabel("Bg opacity"))
+        bg_op_sl = QSlider(Qt.Orientation.Horizontal)
+        bg_op_sl.setRange(0, 100)
+        bg_op_sl.setValue(cur_pct)
+        bg_op_lbl = QLabel(f"{cur_pct}%")
+        bg_op_lbl.setObjectName("accent")
+        bg_op_lbl.setFixedWidth(36)
+        bg_op_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        def on_text_bg_opacity(val: int) -> None:
+            bg_op_lbl.setText(f"{int(val)}%")
+            r, g, b, _a = overlay.parse_color(layer.background, (15, 20, 29, 204))
+            alpha_hex = f"{int(round(255.0 * int(val) / 100.0)):02x}"
+            layer.background = f"#{r:02x}{g:02x}{b:02x}{alpha_hex}"
+            btn_card_col.set_swatch_color(layer.background)
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        bg_op_sl.valueChanged.connect(on_text_bg_opacity)
+        bg_op_row.addWidget(bg_op_sl, 1)
+        bg_op_row.addWidget(bg_op_lbl)
+        lay.addLayout(bg_op_row)
 
     def _build_lower_third_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
         name, title, tmpl = animated.split_lower_third(layer.source)
@@ -666,6 +885,8 @@ class WidgetsPanelMixin:
         lay.addLayout(row)
         lay.addWidget(QLabel("Handles (platform: @handle, one per line)"))
         lay.addWidget(handles_edit)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="rounded", accent_key="accent", accent_default="#FE2C55")
 
     def _build_goal_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
         wd = layer.widget_data
@@ -717,10 +938,8 @@ class WidgetsPanelMixin:
 
         lay.addWidget(QLabel("Unit"))
         lay.addWidget(unit_edit)
-        lay.addWidget(self._color_swatch_button(
-            "Bar accent color", str(wd.get("accent") or "#22c55e"),
-            lambda c: (layer.widget_data.__setitem__("accent", c),
-                       self._schedule_widget_live_update(layer, immediate=True))))
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="rounded", accent_key="accent", accent_default="#22c55e")
 
     def _build_counter_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
         wd = layer.widget_data
@@ -785,6 +1004,10 @@ class WidgetsPanelMixin:
         rst.setObjectName("widgetActionBtn")
         rst.clicked.connect(lambda: (va_spin.setValue(0), vb_spin.setValue(0)))
         lay.addWidget(rst)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="rounded",
+            accent_key="accent_a", accent_default="#38bdf8",
+            accent2_key="accent_b", accent2_default="#f43f5e")
 
     def _build_now_playing_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
         wd = layer.widget_data
@@ -823,6 +1046,8 @@ class WidgetsPanelMixin:
         lay.addWidget(title_edit)
         lay.addWidget(artist_edit)
         lay.addWidget(bars_chk)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="rounded", accent_key="accent", accent_default="#a855f7")
 
     def _build_timer_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
         mode, secs = animated.parse_timer(layer.source)
@@ -975,3 +1200,263 @@ class WidgetsPanelMixin:
         lay.addWidget(QLabel("Custom CSS"))
         lay.addWidget(css_edit)
         lay.addWidget(apply_btn)
+
+    def _build_alert_banner_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        title_edit = QLineEdit(str(wd.get("title") or "HAPPY NEW YEAR!"))
+        sub_edit = QLineEdit(str(wd.get("subtitle") or ""))
+        sub_edit.setPlaceholderText("Subtitle / celebration message")
+
+        icon_combo = QComboBox()
+        for glyph, lbl in (
+            ("★", "★  Star"),
+            ("⚡", "⚡  Bolt"),
+            ("♥", "♥  Heart"),
+            ("♦", "♦  Diamond"),
+            ("♪", "♪  Music"),
+            ("!", "!  Alert"),
+        ):
+            icon_combo.addItem(lbl, glyph)
+        cur_icon = str(wd.get("icon") or "★")
+        idx = icon_combo.findData(cur_icon)
+        icon_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
+        spark_chk = QCheckBox("Animated celebration sparkles")
+        spark_chk.setChecked(bool(wd.get("sparkles", True)))
+
+        def apply_alert(*_):
+            layer.widget_data["title"] = title_edit.text().strip() or "ALERT"
+            layer.widget_data["subtitle"] = sub_edit.text().strip()
+            layer.widget_data["icon"] = str(icon_combo.currentData() or "★")
+            layer.widget_data["sparkles"] = bool(spark_chk.isChecked())
+            layer.name = layer.widget_data["title"][:32]
+            self._refresh_widget_list_label(layer)
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        title_edit.textEdited.connect(apply_alert)
+        sub_edit.textEdited.connect(apply_alert)
+        icon_combo.currentIndexChanged.connect(apply_alert)
+        spark_chk.toggled.connect(apply_alert)
+
+        lay.addWidget(QLabel("Headline"))
+        lay.addWidget(title_edit)
+        lay.addWidget(QLabel("Subtitle"))
+        lay.addWidget(sub_edit)
+        icon_row = QHBoxLayout()
+        icon_row.addWidget(QLabel("Badge icon"))
+        icon_row.addWidget(icon_combo, 1)
+        lay.addLayout(icon_row)
+        lay.addWidget(spark_chk)
+
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="cut",
+            accent_key="accent", accent_default="#facc15",
+            accent2_key="accent2", accent2_default="#f59e0b")
+
+        replay = QPushButton("▶ Replay alert")
+        replay.setObjectName("primary")
+        replay.clicked.connect(
+            lambda: self.engine.control_overlay(layer.id, "restart") if self.engine is not None else None)
+        lay.addWidget(replay)
+
+    def _build_live_badge_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        lbl_edit = QLineEdit(str(wd.get("label") or "LIVE"))
+        lbl_edit.setPlaceholderText("LIVE / ON AIR / REC / 2027")
+        det_edit = QLineEdit(str(wd.get("detail") or ""))
+        det_edit.setPlaceholderText("Optional tag (ON AIR, HD 60, NEW YEAR)")
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(4)
+        for main_txt, det_txt in (("LIVE", "ON AIR"), ("REC", "HD 60"), ("2027", "NEW YEAR"), ("BRB", "SOON")):
+            b = QPushButton(main_txt)
+            b.setObjectName("widgetActionBtn")
+            b.clicked.connect(
+                lambda _c=False, m=main_txt, d=det_txt: (lbl_edit.setText(m), det_edit.setText(d), apply_badge()))
+            preset_row.addWidget(b)
+
+        spd = QSlider(Qt.Orientation.Horizontal)
+        spd.setRange(4, 30)
+        spd.setValue(int(round(float(wd.get("pulse_speed", 1.2) or 1.2) * 10)))
+
+        def apply_badge(*_):
+            layer.widget_data["label"] = lbl_edit.text().strip() or "LIVE"
+            layer.widget_data["detail"] = det_edit.text().strip()
+            layer.widget_data["pulse_speed"] = spd.value() / 10.0
+            layer.name = f"{layer.widget_data['label']} Badge"
+            self._refresh_widget_list_label(layer)
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        lbl_edit.textEdited.connect(apply_badge)
+        det_edit.textEdited.connect(apply_badge)
+        spd.valueChanged.connect(apply_badge)
+
+        lay.addWidget(QLabel("Quick presets"))
+        lay.addLayout(preset_row)
+        lay.addWidget(QLabel("Badge label"))
+        lay.addWidget(lbl_edit)
+        lay.addWidget(QLabel("Detail tag (optional)"))
+        lay.addWidget(det_edit)
+        lay.addWidget(QLabel("Pulse speed"))
+        lay.addWidget(spd)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="pill",
+            accent_key="accent", accent_default="#f43f5e",
+            accent2_key="accent2", accent2_default="#fb7185")
+
+    def _build_visualizer_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        mode_combo = QComboBox()
+        for key, lbl in widgets.VISUALIZER_MODES.items():
+            mode_combo.addItem(lbl, key)
+        mode_combo.setCurrentIndex(max(0, mode_combo.findData(str(wd.get("mode") or "cava"))))
+
+        audio_combo = QComboBox()
+        for key, lbl in widgets.AUDIO_REACTIVE_SOURCES.items():
+            audio_combo.addItem(lbl, key)
+        audio_combo.setCurrentIndex(max(0, audio_combo.findData(str(wd.get("audio_source") or "auto"))))
+
+        react_sl = QSlider(Qt.Orientation.Horizontal)
+        react_sl.setRange(4, 24)
+        react_sl.setValue(int(round(float(wd.get("reactivity", 1.25) or 1.25) * 10)))
+
+        bars_spin = QSpinBox()
+        bars_spin.setRange(8, 40)
+        bars_spin.setValue(int(wd.get("bars", 22) or 22))
+
+        spd = QSlider(Qt.Orientation.Horizontal)
+        spd.setRange(4, 25)
+        spd.setValue(int(round(float(wd.get("speed", 1.0) or 1.0) * 10)))
+
+        cap_edit = QLineEdit(str(wd.get("caption") or ""))
+        cap_edit.setPlaceholderText("Optional caption (e.g. LIVE AUDIO)")
+
+        def apply_vis(*_):
+            layer.widget_data["mode"] = str(mode_combo.currentData() or "cava")
+            layer.widget_data["audio_source"] = str(audio_combo.currentData() or "auto")
+            layer.widget_data["reactivity"] = react_sl.value() / 10.0
+            layer.widget_data["bars"] = int(bars_spin.value())
+            layer.widget_data["speed"] = spd.value() / 10.0
+            layer.widget_data["caption"] = cap_edit.text().strip()
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        mode_combo.currentIndexChanged.connect(apply_vis)
+        audio_combo.currentIndexChanged.connect(apply_vis)
+        react_sl.valueChanged.connect(apply_vis)
+        bars_spin.valueChanged.connect(apply_vis)
+        spd.valueChanged.connect(apply_vis)
+        cap_edit.textEdited.connect(apply_vis)
+
+        lay.addWidget(QLabel("Visualizer style"))
+        lay.addWidget(mode_combo)
+        lay.addWidget(QLabel("Audio reactive source"))
+        lay.addWidget(audio_combo)
+        lay.addWidget(QLabel("Audio reactivity"))
+        lay.addWidget(react_sl)
+        bar_row = QHBoxLayout()
+        bar_row.addWidget(QLabel("Bars"))
+        bar_row.addWidget(bars_spin)
+        lay.addLayout(bar_row)
+        lay.addWidget(QLabel("Animation speed"))
+        lay.addWidget(spd)
+        lay.addWidget(QLabel("Caption (optional)"))
+        lay.addWidget(cap_edit)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="minimal",
+            accent_key="accent", accent_default="#22d3ee",
+            accent2_key="accent2", accent2_default="#e879f9")
+
+    def _build_disco_ball_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        audio_combo = QComboBox()
+        for key, lbl in widgets.AUDIO_REACTIVE_SOURCES.items():
+            audio_combo.addItem(lbl, key)
+        audio_combo.setCurrentIndex(max(0, audio_combo.findData(str(wd.get("audio_source") or "auto"))))
+
+        react_sl = QSlider(Qt.Orientation.Horizontal)
+        react_sl.setRange(4, 24)
+        react_sl.setValue(int(round(float(wd.get("reactivity", 1.3) or 1.3) * 10)))
+
+        spin_sl = QSlider(Qt.Orientation.Horizontal)
+        spin_sl.setRange(2, 28)
+        spin_sl.setValue(int(round(float(wd.get("spin_speed", 1.0) or 1.0) * 10)))
+
+        rays_chk = QCheckBox("Reactive volumetric light rays")
+        rays_chk.setChecked(bool(wd.get("light_rays", True)))
+
+        def apply_disco(*_):
+            layer.widget_data["audio_source"] = str(audio_combo.currentData() or "auto")
+            layer.widget_data["reactivity"] = react_sl.value() / 10.0
+            layer.widget_data["spin_speed"] = spin_sl.value() / 10.0
+            layer.widget_data["light_rays"] = bool(rays_chk.isChecked())
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        audio_combo.currentIndexChanged.connect(apply_disco)
+        react_sl.valueChanged.connect(apply_disco)
+        spin_sl.valueChanged.connect(apply_disco)
+        rays_chk.toggled.connect(apply_disco)
+
+        lay.addWidget(QLabel("Audio reactive source"))
+        lay.addWidget(audio_combo)
+        lay.addWidget(QLabel("Light reactivity"))
+        lay.addWidget(react_sl)
+        lay.addWidget(QLabel("Spin speed"))
+        lay.addWidget(spin_sl)
+        lay.addWidget(rays_chk)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="minimal",
+            accent_key="accent", accent_default="#22d3ee",
+            accent2_key="accent2", accent2_default="#f43f5e")
+
+    def _build_countdown_banner_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        title_edit = QLineEdit(str(wd.get("title") or "NEW YEAR COUNTDOWN"))
+        cur_secs = int(float(wd.get("duration_s", 300) or 300))
+        dur_edit = QLineEdit(animated.format_timer(cur_secs))
+        dur_edit.setPlaceholderText("MM:SS or HH:MM:SS (e.g. 05:00)")
+        fin_edit = QLineEdit(str(wd.get("finish_text") or "HAPPY NEW YEAR!"))
+
+        def _parse_dur(raw: str) -> int:
+            _mode, parsed = animated.parse_timer(f"countdown:{raw.strip() or '300'}")
+            return max(0, int(parsed))
+
+        def apply_cd(*_):
+            layer.widget_data["title"] = title_edit.text().strip() or "COUNTDOWN"
+            layer.widget_data["duration_s"] = _parse_dur(dur_edit.text())
+            layer.widget_data["finish_text"] = fin_edit.text().strip() or "HAPPY NEW YEAR!"
+            layer.name = layer.widget_data["title"][:32]
+            self._refresh_widget_list_label(layer)
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        title_edit.textEdited.connect(apply_cd)
+        dur_edit.editingFinished.connect(apply_cd)
+        fin_edit.textEdited.connect(apply_cd)
+
+        lay.addWidget(QLabel("Event title"))
+        lay.addWidget(title_edit)
+        lay.addWidget(QLabel("Duration (MM:SS)"))
+        lay.addWidget(dur_edit)
+        lay.addWidget(QLabel("Celebration message at 00:00"))
+        lay.addWidget(fin_edit)
+
+        ctrl = QHBoxLayout()
+        ctrl.setSpacing(4)
+        for lbl, action, args in (
+            ("Pause / Play", "toggle_pause", ()),
+            ("Reset", "restart", ()),
+            ("+1m", "add_seconds", (60,)),
+            ("+5m", "add_seconds", (300,)),
+        ):
+            b = QPushButton(lbl)
+            b.setObjectName("widgetActionBtn")
+            b.clicked.connect(
+                lambda _c=False, a=action, ar=args: (
+                    self.engine.control_overlay(layer.id, a, *ar) if self.engine is not None else None
+                ))
+            ctrl.addWidget(b)
+        lay.addLayout(ctrl)
+
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="neon",
+            accent_key="accent", accent_default="#facc15",
+            accent2_key="accent2", accent2_default="#f59e0b")

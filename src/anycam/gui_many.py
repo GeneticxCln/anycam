@@ -294,6 +294,7 @@ class ManyCamWindow(AnyCamWindow):
             ("scenes", "Scenes & transitions"),
             ("broadcast", "Stream platforms (YouTube, Twitch, TikTok, Kick…)"),
             ("widgets", "Text & broadcast widgets"),
+            ("music", "Music player & playlist"),
         )):
             btn = QPushButton()
             btn.setObjectName("railBtn")
@@ -559,6 +560,7 @@ class ManyCamWindow(AnyCamWindow):
         side.addTab(self._scene_tab(), "Scenes")
         self._stream_inspector_index = side.addTab(self._stream_inspector_tab(), "Stream")
         self._widgets_inspector_index = side.addTab(self._widgets_tab(), "Widgets")
+        self._music_inspector_index = side.addTab(self._music_tab(), "Music")
         side.tabBar().setExpanding(True)
         side.tabBar().setDrawBase(False)
         self.side_tabs = side
@@ -757,6 +759,15 @@ class ManyCamWindow(AnyCamWindow):
         title.setObjectName("sectionEyebrow")
         hdr.addWidget(title)
         hdr.addStretch(1)
+        self.dock_vmic_btn = QPushButton("VMic")
+        self.dock_vmic_btn.setObjectName("widgetActionBtn")
+        self.dock_vmic_btn.setCheckable(True)
+        self.dock_vmic_btn.setChecked(bool(self.project.audio.virtual_mic))
+        self.dock_vmic_btn.setFixedHeight(20)
+        self.dock_vmic_btn.setToolTip("Toggle AnyCam Microphone live (zero canvas rebuild)")
+        self.dock_vmic_btn.setAccessibleName("Toggle virtual microphone")
+        self.dock_vmic_btn.toggled.connect(self._dock_vmic_toggled)
+        hdr.addWidget(self.dock_vmic_btn)
         unit = QLabel("dB")
         unit.setObjectName("muted")
         hdr.addWidget(unit)
@@ -840,6 +851,24 @@ class ManyCamWindow(AnyCamWindow):
                 btn.setChecked(muted)
                 btn.blockSignals(False)
         self._update_dock_mute_icons()
+        if hasattr(self, "dock_vmic_btn"):
+            want_vmic = bool(audio.virtual_mic)
+            if self.dock_vmic_btn.isChecked() != want_vmic:
+                self.dock_vmic_btn.blockSignals(True)
+                self.dock_vmic_btn.setChecked(want_vmic)
+                self.dock_vmic_btn.blockSignals(False)
+            self.dock_vmic_btn.setText("VMic ●" if want_vmic else "VMic")
+        if hasattr(self, "_sync_music_ui"):
+            self._sync_music_ui()
+
+    def _dock_vmic_toggled(self, checked: bool) -> None:
+        if hasattr(self, "toggle_virtual_mic"):
+            self.toggle_virtual_mic(bool(checked))
+        else:
+            self.project.audio.virtual_mic = bool(checked)
+            self._mark_dirty()
+        if hasattr(self, "dock_vmic_btn"):
+            self.dock_vmic_btn.setText("VMic ●" if bool(self.project.audio.virtual_mic) else "VMic")
 
     def _dock_mic_mute_toggled(self, muted: bool) -> None:
         if hasattr(self, "mute_check"):

@@ -178,8 +178,9 @@ def audio_server_socket(kind: str) -> str:
     return str(candidate) if candidate.exists() else ""
 
 
-def virtual_mic_properties(name: str = VIRTUAL_MIC_NAME) -> str:
+def virtual_mic_properties(name: str = VIRTUAL_MIC_NAME, channels: int = 2) -> str:
     """The stream properties that make ``pipewiresink`` a recordable microphone."""
-    safe = "".join(ch for ch in name if ch.isalnum() or ch in " -_") or "AnyCam"
-    return (f"props,media.class=Audio/Source,media.role=Communication,"
-            f"node.name=anycam-microphone,node.description=\"{safe}\"")
+    safe = "".join(ch for ch in name if ch.isalnum() or ch in " -_").strip() or "AnyCam"
+    pos = "[MONO]" if int(channels) == 1 else "[FL,FR]"
+    return (f"props,media.class=Audio/Source,node.name=anycam-microphone,"
+            f"node.nick=\"{safe}\",node.description=\"{safe}\",audio.position=\"{pos}\"")
