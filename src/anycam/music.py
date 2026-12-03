@@ -33,12 +33,40 @@ from .engine import audio_helpers  # noqa: E402
 Gst.init(None)
 
 AUDIO_EXTENSIONS: tuple[str, ...] = (
-    ".wav", ".mp3", ".ogg", ".opus", ".flac", ".m4a", ".aac", ".webm", ".mka", ".wma",
+    ".wav", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac",
+    ".webm", ".mka", ".wma", ".aiff", ".aif", ".wv", ".ape", ".mp2",
+    ".ac3", ".spx", ".caf",
 )
 AUDIO_FILE_FILTER = (
-    "Audio (*.wav *.mp3 *.ogg *.opus *.flac *.m4a *.aac *.webm *.mka *.wma)"
+    "Audio (*.wav *.mp3 *.ogg *.oga *.opus *.flac *.m4a *.aac *.webm *.mka "
+    "*.wma *.aiff *.aif *.wv *.ape *.mp2 *.ac3 *.spx *.caf)"
 )
 REPEAT_MODES: tuple[str, ...] = ("all", "one", "off")
+
+
+def available_audio_codecs() -> list[str]:
+    """Return human-readable audio formats decoded by installed GStreamer plugins."""
+    checks = (
+        ("MP3", ("mpg123audiodec", "avdec_mp3")),
+        ("AAC / M4A", ("faad", "avdec_aac")),
+        ("FLAC", ("flacdec", "avdec_flac")),
+        ("Opus", ("opusdec", "avdec_opus")),
+        ("Ogg Vorbis", ("vorbisdec", "avdec_vorbis")),
+        ("WAV", ("wavparse",)),
+        ("AIFF", ("aiffparse",)),
+        ("ALAC", ("avdec_alac",)),
+        ("WMA", ("avdec_wmav2", "avdec_wmapro")),
+        ("WavPack", ("wavpackdec", "avdec_wavpack")),
+        ("APE", ("avdec_ape",)),
+        ("AC-3 / E-AC-3", ("a52dec", "avdec_ac3", "avdec_eac3")),
+        ("DTS", ("avdec_dca",)),
+        ("Speex", ("speexdec",)),
+    )
+    found: list[str] = []
+    for label, factories in checks:
+        if any(Gst.ElementFactory.find(f) is not None for f in factories):
+            found.append(label)
+    return found
 
 
 def is_stream_uri(item: str) -> bool:
@@ -328,6 +356,60 @@ class MusicPlayer:
                 self._rebuild_order(anchor_index=self._index if self._index >= 0 else None)
             return target
 
+    def insert_next(self, items: list[str]) -> int:
+        """Insert tracks directly after the active track (Play Next)."""
+        with self._lock:
+            valid: list[str] = []
+            for raw in items:
+                norm = normalize_track_item(raw)
+                if not norm:
+                    continue
+                if is_stream_uri(norm) or Path(norm).exists():
+                    valid.append(norm)
+            if not valid:
+                return 0
+            if not self._tracks or self._index < 0:
+                return self.add_tracks(valid, autoplay_if_idle=False)
+            insert_at = min(len(self._tracks), self._index + 1)
+            for offset, item in enumerate(valid):
+                self._tracks.insert(insert_at + offset, item)
+            # Rebuild play order while keeping current track first and newly inserted items right next!
+            if not self._shuffle:
+                self._play_order = list(range(len(self._tracks)))
+                self._order_pos = self._index
+            else:
+                new_indices = list(range(insert_at, insert_at + len(valid)))
+                # Shift old indices >= insert_at up by len(valid)
+                shift = len(valid)
+                shifted = [i + shift if i >= insert_at else i for i in self._play_order]
+                pos = shifted.index(self._index) if self._index in shifted else 0
+                self._play_order = shifted[:pos + 1] + new_indices + shifted[pos + 1:]
+                self._order_pos = pos
+            return len(valid)
+
+    def reorder_tracks(self, ordered_items: list[str]) -> bool:
+        """Apply a new queue order (e.g. after drag-and-drop) without interrupting playback."""
+        with self._lock:
+            cur_path = self.current_path
+            cleaned: list[str] = []
+            for raw in ordered_items:
+                norm = normalize_track_item(raw)
+                if norm and (is_stream_uri(norm) or Path(norm).exists()):
+                    cleaned.append(norm)
+            if not cleaned:
+                return False
+            self._tracks = cleaned
+            if cur_path and cur_path in cleaned:
+                self._index = cleaned.index(cur_path)
+            else:
+                self._index = min(max(0, self._index), len(cleaned) - 1)
+            if not self._shuffle:
+                self._play_order = list(range(len(cleaned)))
+                self._order_pos = self._index
+            else:
+                self._rebuild_order(anchor_index=self._index)
+            return True
+
     def clear_tracks(self) -> None:
         with self._lock:
             self._teardown_pipeline()
@@ -372,7 +454,7 @@ class MusicPlayer:
             return False, "GStreamer pulsesink is not installed"
         return True, ""
 
-    def _build_pipeline_for(self, item: str) -> Gst.Pipeline:
+    def _build_pipeline_for(self, item: str, *, allow_monitor: bool = True) -> Gst.Pipeline:
         pipe = Gst.Pipeline.new(f"anycam_music_{uuid.uuid4().hex[:6]}")
         decode = Gst.ElementFactory.make("uridecodebin", "music_decode")
         conv = Gst.ElementFactory.make("audioconvert", "music_conv")
@@ -406,8 +488,11 @@ class MusicPlayer:
 
         # Optional independent music-only local speaker preview (zero mic echo!)
         self._mon_volume = None
-        can_mon, mon_err = self._can_monitor_locally()
-        self.monitor_error = mon_err
+        if allow_monitor:
+            can_mon, mon_err = self._can_monitor_locally()
+            self.monitor_error = mon_err
+        else:
+            can_mon = False
         if can_mon:
             q_mon = Gst.ElementFactory.make("queue", "music_mon_q")
             m_vol = Gst.ElementFactory.make("volume", "music_mon_vol")
@@ -487,6 +572,16 @@ class MusicPlayer:
             self._pipeline = pipe
             self._bus = pipe.get_bus()
             res = pipe.set_state(Gst.State.PLAYING)
+            if res == Gst.StateChangeReturn.FAILURE and self._mon_volume is not None:
+                # If the local speaker monitor device failed to open (e.g.
+                # unplugged headphones or stopped PulseAudio daemon), keep the
+                # stream music playing without the local monitor branch.
+                self._teardown_pipeline()
+                pipe = self._build_pipeline_for(item, allow_monitor=False)
+                self._pipeline = pipe
+                self._bus = pipe.get_bus()
+                self.monitor_error = "local music speaker monitor could not open audio output"
+                res = pipe.set_state(Gst.State.PLAYING)
             if res == Gst.StateChangeReturn.FAILURE:
                 self._teardown_pipeline()
                 self.last_error = f"could not start audio track: {track_display_name(item)}"
@@ -520,6 +615,20 @@ class MusicPlayer:
             if self._index < 0 or self._index >= len(self._tracks):
                 self._rebuild_order(anchor_index=0 if not self._shuffle else None)
             return self._start_current()
+
+    def play_at(self, index: int, *, position_s: float = 0.0, paused: bool = False) -> bool:
+        """Start track ``index`` and seek to ``position_s`` (for session resume)."""
+        with self._lock:
+            if not self.play(index):
+                return False
+            pos = max(0.0, float(position_s or 0.0))
+            if pos > 0.25 and not is_stream_uri(self.current_path) and self._pipeline is not None:
+                # Wait briefly for preroll so the seek lands accurately on the new decoder
+                self._pipeline.get_state(int(1.0 * Gst.SECOND))
+                self.seek(pos)
+            if paused:
+                self.pause()
+            return True
 
     def pause(self) -> bool:
         with self._lock:

@@ -90,6 +90,11 @@ class EngineMixin:
                         else "virtual microphone could not start")
             print(f"[vmic] {vmic_err}", file=sys.stderr, flush=True)
         vmic_output = self._vmic_output if self.project.audio.virtual_mic else None
+        if bool(getattr(self.project.audio, "virtual_speaker", False)) and not self._start_vspeaker_bus():
+            vs_err = (self._vspeaker_bus.error if self._vspeaker_bus is not None
+                      else "virtual speaker could not start")
+            print(f"[vspeaker] {vs_err}", file=sys.stderr, flush=True)
+        vspeaker_bus = self._vspeaker_bus if bool(getattr(self.project.audio, "virtual_speaker", False)) else None
         # In crop mode the selected layer is built uncropped, so the editor's
         # window is drawn over the picture it is actually trimming.
         crop_preview = self.preview.selected_id if self.preview.edit_mode == "crop" else ""
@@ -108,6 +113,7 @@ class EngineMixin:
                 vcam=self.vcam_on and vcam_output is not None,
                 vcam_output=vcam_output,
                 vmic_output=vmic_output,
+                vspeaker_bus=vspeaker_bus,
                 preview=True,
                 # A recording that has an audio track keeps it fed (silence if
                 # the microphone is off) so its muxer never waits on a dead pad.
@@ -339,10 +345,12 @@ class EngineMixin:
             ("pending edits", self.preview.cancel_pending_edits),
             ("auxiliary windows", self._close_auxiliary_windows),
             ("studio preview", lambda: self._stop_studio_preview() if hasattr(self, "_stop_studio_preview") else None),
+            ("music bookmark", lambda: self._save_music_bookmark() if hasattr(self, "_save_music_bookmark") else None),
             ("engine", lambda: self.stop_engine() if self.engine is not None else None),
             ("recorder", self._finish_recorder),
             ("virtual camera", self._finish_vcam_output),
-            ("virtual microphone", self._finish_vmic_output),
+            ("virtual microphone", lambda: self._finish_vmic_output() if hasattr(self, "_finish_vmic_output") else None),
+            ("virtual speaker", lambda: self._finish_vspeaker_bus() if hasattr(self, "_finish_vspeaker_bus") else None),
             ("phone link", self._stop_phone_link),
             ("desktop integration", self._stop_desktop_integration),
             ("source pool", lambda: self._run_with_ui(self._source_pool.stop, allow_closing=True)),

@@ -105,6 +105,7 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
         self._recording_path = ""
         self._vcam_output: VcamOutput | None = None
         self._vmic_output = None
+        self._vspeaker_bus = None
         # Set when a GPU canvas graph failed to start; the session stays on
         # the CPU compositor until the setting is changed.
         self._gpu_canvas_failed = False

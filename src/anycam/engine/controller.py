@@ -55,6 +55,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         vcam: bool = False,
         vcam_output: VcamOutput | None = None,
         vmic_output=None,
+        vspeaker_bus=None,
         preview: bool = False,
         audio: bool = False,
         rtmp: str | None = None,
@@ -133,6 +134,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self.want_vcam = vcam
         self.vcam_output = vcam_output
         self.vmic_output = vmic_output
+        self.vspeaker_bus = vspeaker_bus
         self.preview = preview
         self.audio = audio
         self.rtmp = rtmp or ""
@@ -549,6 +551,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         if self.vmic_output is not None and not self.vmic_output.poll() and self.vmic_output.error:
             self.report.virtual_mic_error = self.vmic_output.error
             self.report.virtual_mic = ""
+        if self.vspeaker_bus is not None and not self.vspeaker_bus.poll() and self.vspeaker_bus.error:
+            self.report.virtual_speaker_error = self.vspeaker_bus.error
+            self.report.virtual_speaker = ""
         self._poll_rtmp_bus()
         self.pool.poll_errors()
         errors = self.pool.errors()

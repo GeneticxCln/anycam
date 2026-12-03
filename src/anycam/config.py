@@ -417,12 +417,18 @@ class AudioSource:
 
 
 def _is_anycam_virtual_audio(name: str, description: str = "") -> bool:
-    """True when a PipeWire/PulseAudio node is AnyCam's own virtual mic or internal bus."""
+    """True when a PipeWire/PulseAudio node is AnyCam's own virtual mic, speaker, or bus."""
     low_name = (name or "").strip().lower()
     low_desc = (description or "").strip().lower()
-    if low_name.startswith(("anycam-microphone", "anycam_microphone", "anycam-vmic", "anycam_vmic")):
+    if low_name.startswith((
+        "anycam-microphone", "anycam_microphone", "anycam-vmic", "anycam_vmic",
+        "anycam-virtual-speaker", "anycam_virtual_speaker", "anycam-vspeaker", "anycam_vspeaker",
+    )):
         return True
-    if low_desc in ("anycam microphone", "anycam microphone bus", "anycam virtual mic", "anycam mic bus"):
+    if low_desc in (
+        "anycam microphone", "anycam microphone bus", "anycam virtual mic", "anycam mic bus",
+        "anycam virtual speaker", "monitor of anycam virtual speaker",
+    ):
         return True
     return False
 

@@ -527,13 +527,18 @@ class AudioConfig:
     mic_delay_ms: int = 0
     desktop_delay_ms: int = 0
     media_delay_ms: int = 0
-    # Audio output: a monitor so the streamer hears the mix, and a virtual
-    # microphone (a persistent PipeWire/PulseAudio source node other apps record).
+    # Audio output: a monitor so the streamer hears the mix, a virtual
+    # microphone (other apps record it), and an opt-in virtual speaker (route
+    # specific apps to stream without leaking Discord/pings or causing loops).
     monitor_device: str = ""
     virtual_mic: bool = False
     virtual_mic_route: str = "no_desktop"  # "no_desktop" | "voice" | "master"
     virtual_mic_name: str = ""             # "" -> "AnyCam Microphone"
     virtual_mic_channels: int = 2          # 2 (stereo) | 1 (mono)
+    virtual_speaker: bool = False
+    virtual_speaker_name: str = ""         # "" -> "AnyCam Virtual Speaker"
+    virtual_speaker_hear_locally: bool = True
+    virtual_speaker_output_device: str = ""  # "" -> default hardware speakers
     # Desktop audio: a PipeWire/PulseAudio monitor source ("what you hear").
     desktop_device: str = ""
     desktop_gain_db: float = 0.0
@@ -560,6 +565,8 @@ class AudioConfig:
         audio.virtual_mic_route = route if route in ("no_desktop", "voice", "master") else "no_desktop"
         audio.virtual_mic_name = audio.virtual_mic_name.strip()[:48]
         audio.virtual_mic_channels = 1 if int(audio.virtual_mic_channels) == 1 else 2
+        audio.virtual_speaker_name = audio.virtual_speaker_name.strip()[:48]
+        audio.virtual_speaker_output_device = audio.virtual_speaker_output_device.strip()
         for gain in ("mic_gain_db", "media_gain_db", "desktop_gain_db"):
             setattr(audio, gain, geometry.clamp(getattr(audio, gain), -60.0, 24.0))
         for name in ("mic_delay_ms", "desktop_delay_ms", "media_delay_ms"):

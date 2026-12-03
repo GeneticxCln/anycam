@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.11.0 - 2026-12-03
+
+- **Opt-In Virtual Speaker (`VirtualSpeakerBus`) & Per-App Stream Audio Router:**
+  - Added a persistent session-owned Virtual Speaker (`src/anycam/engine/outputs/vspeaker.py`) creating a low-priority PipeWire `Audio/Sink` (`AnyCam Virtual Speaker`, `priority.session=10` so it never steals the system default output) with PulseAudio `module-null-sink` + `module-loopback` fallback, optional local headphone passthrough, and clean app restoration on stop.
+  - Added a live **Route running apps to stream** checklist in the Audio panel (`VSpk` pill in the bottom Audio Mixer dock) so users can route individual desktop apps (Spotify, Chrome, games) into the stream while keeping private voice calls and notifications on their headphones, unlocking simultaneous desktop capture + Studio Music Player speaker monitoring with zero feedback loops.
+- **Reworked Studio Music Player — Persistent Library, Playlists, Queue & 18 Codecs:**
+  - Added a persistent, thread-safe music library (`src/anycam/music_library.py`) with recursive folder import, bulk file import, asynchronous metadata & album artwork extraction (`GstPbutils.Discoverer` / `ffprobe`), favorites, live search/filter, duplicate detection, custom playlists (create, rename, delete, add folders), drag-and-drop queue ordering, Play Next, shuffle/repeat, playback position resume across sessions, and 18 supported audio codecs.
+- **Party Stage Pack (17 New Audio-Reactive Visuals):**
+  - Wired live audio-level reactivity into `particles.Switcher`, `LaserBeams`, and animated backdrops (`sources.animation_chain()`).
+  - Added 8 stage overlay animations (`stage-spotlights`, `stage-pyro`, `stage-fog`, `bass-shockwave`, `neon-stage-frame`, `crowd-glowsticks`, `stage-lightning`, `party-streamers`), 4 beat-reactive animated backdrops (`club-stage`, `disco-floor`, `festival-wall`, `synthwave-stage`), and 5 audio-reactive party widgets (`NeonSignWidget`, `VinylDeckWidget`, `BeatRingWidget`, `VuMeterWidget`, `HypeMeterWidget`) with full live editors and German translations.
+- **PipeWire 1.6.x Deadlock Fix & CI Reliability:**
+  - Replaced in-process GStreamer `pipewiresink` in `VirtualMicOutput` with a non-blocking `appsink` → out-of-process `pw-cat` feeder (eliminating the `gstpipewiresink.c` `pw_thread_loop_lock` ABBA deadlock that froze engine rebuilds and stalled PipeWire) and switched `pw-loopback` helpers to `stderr=DEVNULL` so unread stderr pipes can never stall the audio graph.
+  - Hardened `MusicPlayer` local speaker monitor fallback when an output sink cannot open, guarded optional teardown hooks in `EngineMixin._teardown()`, and updated `--no-hardware` test fixtures to match headless GitHub CI runners cleanly.
+
 ## 1.10.0 - 2026-12-03
 
 - **Persistent Virtual Microphone (`VirtualMicOutput`) & echo-free routing:**

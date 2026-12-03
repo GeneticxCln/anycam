@@ -13,6 +13,8 @@ import colorsys
 from functools import lru_cache
 import math
 import random
+import threading
+import time
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -657,6 +659,49 @@ LASER_PALETTES: dict[str, tuple[tuple[int, int, int], ...]] = {
 }
 
 
+class _StageAudioState:
+    """Thread-safe live audio energy & beat-punch tracker for stage animations."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._channels: dict[str, tuple[float, float, float]] = {}
+        self._ema: float = 0.0
+        self._punch: float = 0.0
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        with self._lock:
+            self._channels[channel] = (float(peak_db), float(rms_db), time.monotonic())
+
+    def energy_and_beat(self, t: float) -> tuple[float, float, bool]:
+        """Return ``(energy [0..1], beat_punch [0..1], is_live_audio)``."""
+        now = time.monotonic()
+        best_db = -100.0
+        live = False
+        with self._lock:
+            for key in ("media", "master", "desktop", "mic"):
+                rec = self._channels.get(key)
+                if rec is not None and now - rec[2] <= 0.7:
+                    peak, rms, _when = rec
+                    val = max(peak, rms + 5.0)
+                    if val > -58.0:
+                        live = True
+                    if val > best_db:
+                        best_db = val
+            if live:
+                raw = max(0.0, min(1.0, (best_db + 52.0) / 48.0))
+                delta = max(0.0, raw - self._ema)
+                self._ema = self._ema * 0.65 + raw * 0.35
+                self._punch = max(self._punch * 0.72, min(1.0, delta * 2.8 + (0.35 if raw > 0.72 else 0.0)))
+                return self._ema, self._punch, True
+            self._ema *= 0.85
+            self._punch *= 0.75
+        # Smooth rhythmic club pulse (~124 BPM) when no live audio is playing
+        beat_phase = (t * 2.06) % 1.0
+        synth_beat = math.exp(-beat_phase * 5.2)
+        synth_energy = 0.42 + 0.36 * synth_beat + 0.14 * math.sin(t * 1.4)
+        return max(0.15, min(1.0, synth_energy)), synth_beat * 0.75, False
+
+
 class LaserBeams:
     """Sweeping party / concert volumetric laser beams with selectable rig styles."""
 
@@ -666,6 +711,10 @@ class LaserBeams:
         self.width, self.height = width, height
         self.style = style
         self.palette = LASER_PALETTES.get(palette, self.COLORS)
+        self._audio = _StageAudioState()
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
 
     def _draw_beam(
         self,
@@ -683,9 +732,9 @@ class LaserBeams:
         x2, y2 = ox + math.cos(ang + spread) * length, oy + math.sin(ang + spread) * length
         xm, ym = ox + math.cos(ang) * length, oy + math.sin(ang) * length
         draw.polygon([(ox, oy), (x1, y1), (x2, y2)],
-                     fill=(col[0], col[1], col[2], int(52 * pulse)))
+                     fill=(col[0], col[1], col[2], min(255, int(52 * pulse))))
         draw.line([(ox, oy), (xm, ym)],
-                  fill=(255, 255, 255, int(170 * pulse)), width=max(1, int(h * 0.003)))
+                  fill=(255, 255, 255, min(255, int(170 * pulse))), width=max(1, int(h * 0.003)))
 
     def frame(self, t: float) -> np.ndarray:
         canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
@@ -693,6 +742,8 @@ class LaserBeams:
         w, h = self.width, self.height
         length = math.hypot(w, h) * 1.15
         cols = self.palette
+        energy, beat_punch, live_audio = self._audio.energy_and_beat(t)
+        boost = (0.72 + 0.68 * energy + 0.45 * beat_punch) if live_audio else 1.0
 
         if self.style == "fan":
             # Overhead ceiling-rig symmetrical sweeping laser fans
@@ -703,8 +754,8 @@ class LaserBeams:
                 for b in range(-2, 3):
                     ang = center_ang + b * fan_open * 0.42
                     col = cols[(b + 2 + e_idx * 2) % len(cols)]
-                    pulse = 0.72 + 0.28 * math.sin(t * 5.2 + b + e_idx)
-                    self._draw_beam(draw, ox, oy, ang, length, 0.018, col, pulse, h)
+                    pulse = (0.72 + 0.28 * math.sin(t * 5.2 + b + e_idx)) * boost
+                    self._draw_beam(draw, ox, oy, ang, length, 0.018 * (0.9 + 0.25 * energy), col, pulse, h)
                 # Bright ceiling emitter flare
                 fr = max(4.0, h * 0.022)
                 ec = cols[e_idx % len(cols)]
@@ -779,7 +830,7 @@ class LaserBeams:
                 (0.02 * w, 0.98 * h, -0.58, 0.38),
                 (0.98 * w, 0.98 * h, math.pi + 0.58, -0.38),
             )
-            beat = 0.55 + 0.45 * (abs(math.sin(t * 4.4)) ** 2)
+            beat = (0.55 + 0.45 * (abs(math.sin(t * 4.4)) ** 2)) * boost
             for c_idx, (ox, oy, base_ang, sweep) in enumerate(corners):
                 for b in range(2):
                     ang = base_ang + math.sin(t * (2.1 + b * 0.7) + c_idx * 1.4 + b) * sweep
@@ -800,7 +851,7 @@ class LaserBeams:
             for r in range(n_rays):
                 ang = 0.22 + ((r / n_rays + t * 0.14) % 1.0) * (math.pi - 0.44)
                 col = cols[r % len(cols)]
-                pulse = 0.62 + 0.38 * abs(math.sin(t * 3.8 + r * 1.1))
+                pulse = (0.62 + 0.38 * abs(math.sin(t * 3.8 + r * 1.1))) * boost
                 self._draw_beam(draw, ox, oy, ang, length * 0.95, 0.024, col, pulse, h)
             # Dancing mirror-ball light spots sweeping smoothly across the room
             for s in range(28):
@@ -826,9 +877,391 @@ class LaserBeams:
             for b in range(3):
                 ang = base_ang + math.sin(t * (1.25 + b * 0.37) + b * 1.7 + side_idx * 1.2) * sweep
                 col = cols[(side_idx * 2 + b) % len(cols)]
-                pulse = 0.72 + 0.28 * math.sin(t * 4.5 + b + side_idx)
+                pulse = (0.72 + 0.28 * math.sin(t * 4.5 + b + side_idx)) * boost
                 self._draw_beam(draw, ox, oy, ang, length, 0.034, col, pulse, h)
         return np.asarray(canvas)
+
+
+# ------------------------------------------------------- Party & Concert Stage FX
+class StageSpotlights:
+    """Overhead moving-head concert truss spotlights with volumetric cones & lens flares."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _StageAudioState()
+        self.colors = (
+            (56, 224, 255),
+            (255, 64, 185),
+            (250, 204, 21),
+            (168, 85, 247),
+            (52, 211, 153),
+        )
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        energy, punch, _live = self._audio.energy_and_beat(t)
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        # Subtle overhead metal truss silhouette bar
+        truss_h = max(6, int(h * 0.032))
+        base_draw = ImageDraw.Draw(canvas)
+        base_draw.rectangle([0, 0, w - 1, truss_h], fill=(10, 14, 24, 165))
+        step = max(12, int(w * 0.04))
+        for x in range(0, w, step):
+            base_draw.line([(x, 0), (x + step // 2, truss_h)], fill=(90, 105, 130, 110), width=1)
+            base_draw.line([(x + step // 2, truss_h), (x + step, 0)], fill=(90, 105, 130, 110), width=1)
+
+        length = math.hypot(w, h) * 1.05
+        xs = (0.12, 0.31, 0.50, 0.69, 0.88)
+        for idx, fx in enumerate(xs):
+            ox, oy = w * fx, truss_h * 0.9
+            col = self.colors[(idx + int(t * 0.25)) % len(self.colors)]
+            sweep = math.sin(t * (1.05 + idx * 0.22) + idx * 1.35) * 0.52
+            ang = math.pi * 0.5 + sweep
+            cone = 0.095 + 0.03 * energy
+            intensity = min(1.35, 0.65 + 0.55 * energy + 0.45 * punch)
+            # Outer soft volumetric cone (alpha-composited layer so cones blend cleanly!)
+            layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ld = ImageDraw.Draw(layer)
+            p1 = (ox + math.cos(ang - cone) * length, oy + math.sin(ang - cone) * length)
+            p2 = (ox + math.cos(ang + cone) * length, oy + math.sin(ang + cone) * length)
+            ld.polygon([(ox, oy), p1, p2], fill=(col[0], col[1], col[2], int(56 * intensity)))
+            inner = cone * 0.42
+            q1 = (ox + math.cos(ang - inner) * length, oy + math.sin(ang - inner) * length)
+            q2 = (ox + math.cos(ang + inner) * length, oy + math.sin(ang + inner) * length)
+            ld.polygon([(ox, oy), q1, q2], fill=(255, 255, 255, int(48 * intensity)))
+            # Lens emitter glow on truss
+            r_glow = max(6.0, h * (0.026 + 0.015 * punch))
+            ld.ellipse([ox - r_glow, oy - r_glow * 0.7, ox + r_glow, oy + r_glow * 0.7],
+                       fill=(col[0], col[1], col[2], min(255, int(195 * intensity))))
+            ld.ellipse([ox - r_glow * 0.4, oy - r_glow * 0.35, ox + r_glow * 0.4, oy + r_glow * 0.35],
+                       fill=(255, 255, 255, 245))
+            canvas.alpha_composite(layer)
+        return np.asarray(canvas, dtype=np.uint8)
+
+
+class StagePyro:
+    """Festival flame / pyro cannons shooting upward from the bottom stage edge on beats."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _StageAudioState()
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        energy, punch, _live = self._audio.energy_and_beat(t)
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        jets = (0.12, 0.34, 0.66, 0.88)
+        for idx, fx in enumerate(jets):
+            cx = w * fx
+            # Staggered flame burst height driven by audio energy + beat punch
+            wave = 0.55 + 0.45 * abs(math.sin(t * 2.8 + idx * 1.15))
+            jet_h = h * (0.18 + 0.34 * wave * (0.55 + 0.65 * energy + 0.45 * punch))
+            base_w = max(12.0, w * 0.042)
+            layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ld = ImageDraw.Draw(layer)
+            # Layered flame plumes (outer red-orange -> mid amber -> white-hot core)
+            for seg in range(10):
+                frac = seg / 9.0
+                sway = math.sin(t * 14.0 + seg * 0.7 + idx * 2.1) * base_w * 0.35 * frac
+                py = h - frac * jet_h
+                rad = base_w * (1.0 - frac * 0.72) * (0.85 + 0.3 * math.sin(t * 19.0 + seg))
+                if rad < 2.0:
+                    continue
+                alpha = int(195 * (1.0 - frac * 0.78))
+                ld.ellipse([cx + sway - rad, py - rad * 1.25, cx + sway + rad, py + rad * 0.9],
+                           fill=(255, int(92 + 125 * (1.0 - frac)), 18, alpha))
+                core_r = rad * 0.52
+                ld.ellipse([cx + sway * 0.6 - core_r, py - core_r * 1.1,
+                            cx + sway * 0.6 + core_r, py + core_r * 0.7],
+                           fill=(255, 245, 195, int(alpha * 0.85)))
+            # Rising sparks above each flame jet
+            for sp in range(7):
+                sp_life = (t * (1.2 + (sp % 3) * 0.35) + sp * 0.19 + idx * 0.31) % 1.0
+                sx = cx + math.sin(sp * 3.7 + t * 5.0) * base_w * (0.6 + sp_life * 1.1)
+                sy = h - jet_h * 0.5 - sp_life * h * 0.42
+                sr = max(1.5, h * 0.006 * (1.0 - sp_life * 0.5))
+                ld.ellipse([sx - sr, sy - sr, sx + sr, sy + sr],
+                           fill=(255, 220, 120, int(235 * (1.0 - sp_life))))
+            canvas.alpha_composite(layer)
+        return np.asarray(canvas, dtype=np.uint8)
+
+
+class StageFog:
+    """Neon-lit club CO2 smoke jets & atmospheric fog rolling across the bottom stage."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _StageAudioState()
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        energy, punch, _live = self._audio.energy_and_beat(t)
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        colors = ((56, 224, 255), (232, 121, 249), (129, 140, 248), (45, 212, 191))
+        for p_idx in range(22):
+            side = -1.0 if p_idx % 2 == 0 else 1.0
+            cycle = (t * (0.28 + (p_idx % 5) * 0.05) + p_idx * 0.13) % 1.0
+            ox = (0.04 if side < 0 else 0.96) * w
+            px = ox - side * (cycle * w * 0.52) + math.sin(t * 1.4 + p_idx) * w * 0.03
+            py = h * (0.98 - cycle * (0.34 + 0.18 * energy)) + math.cos(t * 1.1 + p_idx) * h * 0.02
+            rad = h * (0.07 + cycle * (0.15 + 0.06 * punch))
+            col = colors[(p_idx + int(t * 0.35)) % len(colors)]
+            fade = math.sin(cycle * math.pi)
+            alpha = int(78 * fade * (0.65 + 0.55 * energy))
+            if alpha <= 2:
+                continue
+            puff = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            pd = ImageDraw.Draw(puff)
+            pd.ellipse([px - rad * 1.35, py - rad * 0.85, px + rad * 1.35, py + rad * 0.85],
+                       fill=(col[0], col[1], col[2], alpha))
+            pd.ellipse([px - rad * 0.75, py - rad * 0.5, px + rad * 0.75, py + rad * 0.5],
+                       fill=(235, 245, 255, int(alpha * 0.55)))
+            canvas.alpha_composite(puff)
+        canvas = canvas.filter(ImageFilter.GaussianBlur(max(2.0, h * 0.025)))
+        return np.asarray(canvas, dtype=np.uint8)
+
+
+class BassShockwave:
+    """Audio-reactive concentric bass shockwaves and corner neon pulse glow."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _StageAudioState()
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        energy, punch, _live = self._audio.energy_and_beat(t)
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+        cx, cy = w * 0.5, h * 0.5
+        max_r = math.hypot(cx, cy) * 1.05
+        palette = ((34, 211, 238), (244, 63, 94), (250, 204, 21), (168, 85, 247))
+        for k in range(5):
+            phase = (t * (0.68 + 0.35 * energy) + k * 0.2) % 1.0
+            rad = (phase ** 1.15) * max_r
+            if rad < 10.0:
+                continue
+            fade = (1.0 - phase) ** 1.35
+            col = palette[(k + int(t * 0.5)) % len(palette)]
+            alpha = min(255, int(215 * fade * (0.65 + 0.75 * energy + 0.6 * punch)))
+            lw = max(2, int(h * (0.008 + 0.014 * punch) * (1.0 - phase * 0.45)))
+            draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad],
+                         outline=(col[0], col[1], col[2], alpha), width=lw)
+            draw.ellipse([cx - rad + lw, cy - rad + lw, cx + rad - lw, cy + rad - lw],
+                         outline=(255, 255, 255, int(alpha * 0.45)), width=max(1, lw // 2))
+        # Subtle beat-reactive neon edge flash frame
+        edge_a = int(95 * (0.25 + 0.75 * punch) * (0.5 + 0.5 * energy))
+        if edge_a > 6:
+            ec = palette[int(t * 1.2) % len(palette)]
+            bw = max(4, int(min(w, h) * 0.018))
+            draw.rectangle([0, 0, w - 1, h - 1], outline=(ec[0], ec[1], ec[2], edge_a), width=bw)
+        return np.asarray(canvas, dtype=np.uint8)
+
+
+class NeonStageFrame:
+    """Chasing RGB LED truss border & corner brackets framing the live camera."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _StageAudioState()
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        energy, punch, _live = self._audio.energy_and_beat(t)
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+        pad = max(4, int(min(w, h) * 0.016))
+        bw = max(3, int(min(w, h) * (0.010 + 0.006 * punch)))
+        n_seg = 48
+        perim = 2.0 * ((w - 2 * pad) + (h - 2 * pad))
+
+        def _pt(dist: float) -> tuple[float, float]:
+            d = dist % perim
+            tw, th = w - 2 * pad, h - 2 * pad
+            if d < tw:
+                return pad + d, float(pad)
+            d -= tw
+            if d < th:
+                return float(w - pad), pad + d
+            d -= th
+            if d < tw:
+                return (w - pad) - d, float(h - pad)
+            d -= tw
+            return float(pad), (h - pad) - d
+
+        speed = t * (0.28 + 0.25 * energy)
+        for i in range(n_seg):
+            f0 = i / n_seg
+            f1 = (i + 1) / n_seg
+            p0 = _pt(f0 * perim)
+            p1 = _pt(f1 * perim)
+            hue = (f0 + speed) % 1.0
+            r, g, b = colorsys.hsv_to_rgb(hue, 0.92, 1.0)
+            col = (int(r * 255), int(g * 255), int(b * 255))
+            a = min(255, int((175 + 80 * punch) * (0.7 + 0.3 * math.sin(f0 * math.tau * 3 - t * 6.0))))
+            draw.line([p0, p1], fill=(col[0], col[1], col[2], a), width=bw + 3)
+            draw.line([p0, p1], fill=(255, 255, 255, int(a * 0.7)), width=max(1, bw // 2))
+
+        # Glowing corner LED brackets
+        bl = max(14, int(min(w, h) * 0.07))
+        for cx, cy, dx, dy in (
+            (pad, pad, 1, 1), (w - pad, pad, -1, 1),
+            (pad, h - pad, 1, -1), (w - pad, h - pad, -1, -1),
+        ):
+            draw.line([(cx, cy), (cx + dx * bl, cy)], fill=(255, 255, 255, 235), width=bw)
+            draw.line([(cx, cy), (cx, cy + dy * bl)], fill=(255, 255, 255, 235), width=bw)
+        return np.asarray(canvas, dtype=np.uint8)
+
+
+class CrowdGlowsticks:
+    """Festival crowd silhouettes along the bottom edge waving neon glowsticks to the beat."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _StageAudioState()
+        rnd = random.Random(77)
+        self.people = [
+            (
+                (i + rnd.uniform(0.15, 0.85)) / 18.0,
+                rnd.uniform(0.08, 0.15),
+                rnd.uniform(0.0, math.tau),
+                rnd.choice(((34, 211, 238), (244, 63, 94), (163, 230, 53), (250, 204, 21), (192, 132, 252))),
+                rnd.choice((-1.0, 1.0)),
+            )
+            for i in range(18)
+        ]
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        energy, punch, _live = self._audio.energy_and_beat(t)
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+        stick_len = max(14.0, h * 0.085)
+        stick_w = max(3, int(h * 0.011))
+        for fx, scale, phase, col, side in self.people:
+            px = fx * w
+            bounce = abs(math.sin(t * 4.2 + phase)) * h * (0.012 + 0.022 * energy + 0.018 * punch)
+            head_r = h * scale * 0.24
+            hy = h - h * scale * 0.62 - bounce
+            # Dark concert silhouette (head + shoulders)
+            draw.ellipse([px - head_r * 1.9, hy + head_r * 0.6, px + head_r * 1.9, h + head_r],
+                         fill=(8, 10, 18, 215))
+            draw.ellipse([px - head_r, hy - head_r, px + head_r, hy + head_r],
+                         fill=(10, 12, 22, 225))
+            # Waving arm + glowing neon glowstick
+            ang = -math.pi * 0.5 + side * (0.28 + 0.45 * math.sin(t * 5.1 + phase))
+            ax0, ay0 = px + side * head_r * 1.1, hy + head_r * 0.5
+            ax1 = ax0 + math.cos(ang) * stick_len * 0.7
+            ay1 = ay0 + math.sin(ang) * stick_len * 0.7
+            draw.line([(ax0, ay0), (ax1, ay1)], fill=(12, 14, 24, 215), width=max(3, int(head_r * 0.42)))
+            gx1 = ax1 + math.cos(ang) * stick_len
+            gy1 = ay1 + math.sin(ang) * stick_len
+            draw.line([(ax1, ay1), (gx1, gy1)],
+                      fill=(col[0], col[1], col[2], min(255, int(135 + 110 * energy))), width=stick_w + 4)
+            draw.line([(ax1, ay1), (gx1, gy1)], fill=(col[0], col[1], col[2], 245), width=stick_w)
+            draw.line([(ax1, ay1), (gx1, gy1)], fill=(255, 255, 255, 230), width=max(1, stick_w // 2))
+        return np.asarray(canvas, dtype=np.uint8)
+
+
+class StageLightning:
+    """High-voltage neon electric arcs jumping across the overhead stage rig."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _StageAudioState()
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        energy, punch, _live = self._audio.energy_and_beat(t)
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+        tick = int(t * 15.0)
+        rnd = random.Random(tick * 97 + 13)
+        cols = ((56, 224, 255), (192, 132, 252), (244, 114, 182))
+        n_bolts = 3 if (energy > 0.55 or punch > 0.3) else 2
+        for b in range(n_bolts):
+            col = cols[(b + tick // 6) % len(cols)]
+            x0, y0 = (0.04 + b * 0.32) * w, h * 0.03
+            x1, y1 = min(0.96, 0.36 + b * 0.30) * w, h * (0.14 + rnd.uniform(0.02, 0.22) * (0.7 + energy))
+            pts = [(x0, y0)]
+            segs = 10
+            for s in range(1, segs):
+                frac = s / segs
+                jx = (x0 + (x1 - x0) * frac) + rnd.uniform(-w * 0.03, w * 0.03)
+                jy = (y0 + (y1 - y0) * frac) + rnd.uniform(-h * 0.04, h * 0.06)
+                pts.append((jx, jy))
+            pts.append((x1, y1))
+            lw = max(2, int(h * 0.008 * (0.85 + 0.6 * punch)))
+            a = min(255, int(190 + 65 * punch))
+            draw.line(pts, fill=(col[0], col[1], col[2], int(a * 0.45)), width=lw + 6)
+            draw.line(pts, fill=(col[0], col[1], col[2], a), width=lw + 2)
+            draw.line(pts, fill=(255, 255, 255, 245), width=max(1, lw // 2))
+            # Node flash at origin
+            nr = max(4.0, h * 0.018 * (0.8 + 0.5 * punch))
+            draw.ellipse([x0 - nr, y0 - nr, x0 + nr, y0 + nr], fill=(255, 255, 255, 230))
+        return np.asarray(canvas, dtype=np.uint8)
+
+
+class PartyStreamers:
+    """Curling metallic foil party ribbons and twinkling starbursts cascading down."""
+
+    def __init__(self, width: int, height: int, count: int = 24) -> None:
+        self.width, self.height = width, height
+        rnd = random.Random(88)
+        palette = (
+            (255, 215, 64), (244, 63, 94), (34, 211, 238),
+            (192, 132, 252), (52, 211, 153), (255, 140, 66),
+        )
+        self.ribbons = [
+            (
+                rnd.uniform(0.04, 0.96),
+                rnd.uniform(0.0, 1.0),
+                rnd.uniform(0.14, 0.28),
+                rnd.uniform(0.0, math.tau),
+                rnd.uniform(0.08, 0.16),
+                palette[i % len(palette)],
+            )
+            for i in range(count)
+        ]
+
+    def frame(self, t: float) -> np.ndarray:
+        w, h = self.width, self.height
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+        rw = max(3, int(h * 0.012))
+        for x0, y0, speed, phase, rlen, col in self.ribbons:
+            head_y = ((y0 + t * speed) % 1.25 - 0.15) * h
+            cx = x0 * w + math.sin(t * 1.6 + phase) * w * 0.04
+            pts = []
+            seg_h = h * rlen / 8.0
+            for s in range(9):
+                py = head_y - s * seg_h
+                px = cx + math.sin(t * 5.2 + phase + s * 0.85) * h * 0.022
+                pts.append((px, py))
+            draw.line(pts, fill=(col[0], col[1], col[2], 235), width=rw, joint="curve")
+            draw.line(pts, fill=(255, 255, 255, 125), width=max(1, rw // 3), joint="curve")
+        return np.asarray(canvas, dtype=np.uint8)
 
 
 class StarfieldWarp:
@@ -1000,6 +1433,14 @@ PRESETS: dict[str, tuple[str, str, object]] = {
     "laser-fan": ("Club laser fan", "Party", lambda w, h: LaserBeams(w, h, style="fan", palette="rave")),
     "laser-strobe": ("Rave laser strobe", "Party", lambda w, h: LaserBeams(w, h, style="strobe", palette="rave")),
     "disco-lights": ("Disco light beams", "Party", lambda w, h: LaserBeams(w, h, style="disco", palette="disco")),
+    "stage-spotlights": ("Stage spotlights", "Stage", lambda w, h: StageSpotlights(w, h)),
+    "stage-pyro": ("Stage flame pyro", "Stage", lambda w, h: StagePyro(w, h)),
+    "stage-fog": ("Club CO2 smoke", "Stage", lambda w, h: StageFog(w, h)),
+    "bass-shockwave": ("Bass shockwave", "Stage", lambda w, h: BassShockwave(w, h)),
+    "neon-stage-frame": ("Neon LED stage frame", "Stage", lambda w, h: NeonStageFrame(w, h)),
+    "crowd-glowsticks": ("Crowd glowsticks", "Stage", lambda w, h: CrowdGlowsticks(w, h)),
+    "stage-lightning": ("Stage electric arcs", "Stage", lambda w, h: StageLightning(w, h)),
+    "party-streamers": ("Party foil streamers", "Party", lambda w, h: PartyStreamers(w, h)),
     "sparklers": ("Sparkle burst", "Party", _field(
         _e("2728", "1f31f", "2b50"), count=36, size=(0.03, 0.09), vy=(0, 0), vx=(0, 0),
         twinkle=True, seed=22)),
@@ -1120,9 +1561,20 @@ class Switcher:
     def __init__(self, generator, width: int, height: int) -> None:
         self.generator = generator
         self.width, self.height = width, height
+        self._audio_levels: dict[str, tuple[float, float]] = {}
 
     def frame(self, t: float):
         return self.generator.frame(t)
 
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio_levels[channel] = (float(peak_db), float(rms_db))
+        gen = self.generator
+        if hasattr(gen, "set_audio_level"):
+            gen.set_audio_level(channel, peak_db, rms_db)
+
     def set_source(self, source: str) -> None:
-        self.generator, _size = make(source, self.width, self.height)
+        gen, _size = make(source, self.width, self.height)
+        if hasattr(gen, "set_audio_level"):
+            for ch, (pk, rms) in list(self._audio_levels.items()):
+                gen.set_audio_level(ch, pk, rms)
+        self.generator = gen

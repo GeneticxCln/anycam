@@ -1610,6 +1610,7 @@ def animation_chain(preset: str, width: int, height: int, fps: int,
         key, f"backdrop_{key}_{_next_source_number():x}", width, height, fps)
     chain.add(source.appsrc)
     chain.cleanup.append(source.stop)
+    chain.control = source.generator
     fitted = _fit_letterbox(chain, source.width, source.height, width, height,
                             live=True, fps=fps, layer=layer)
     _finish_chain(chain, fitted.w, fitted.h, fps, layer=layer, pin_rate=False)
@@ -1621,6 +1622,7 @@ ANIMATED_KINDS = (
     "text", "ticker", "lower_third", "gif", "drawing", "particles",
     "clock", "timer", "social", "goal", "counter", "now_playing", "qr",
     "alert_banner", "live_badge", "visualizer", "disco_ball", "countdown_banner",
+    "neon_sign", "vinyl_deck", "beat_ring", "vu_meter", "hype_meter",
 )
 
 
@@ -1696,6 +1698,26 @@ def animated_chain(layer, width: int, height: int, fps: int, *,
         generator = widgets.EventCountdownWidget(width, height, wd, layer.color, layer.background)
         size = (width, height)
         fps = min(int(fps), 15)
+    elif kind == "neon_sign":
+        generator = widgets.NeonSignWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 24)
+    elif kind == "vinyl_deck":
+        generator = widgets.VinylDeckWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 30)
+    elif kind == "beat_ring":
+        generator = widgets.BeatRingWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 30)
+    elif kind == "vu_meter":
+        generator = widgets.VuMeterWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 30)
+    elif kind == "hype_meter":
+        generator = widgets.HypeMeterWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 24)
     elif kind == "particles":
         from . import particles
         generator, size = particles.make(layer.source, width, height)

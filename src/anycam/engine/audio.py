@@ -86,6 +86,17 @@ class AudioMixin:
                 self._sync_state(element)
         return conv, vol, level
 
+    def _effective_desktop_device(self) -> str:
+        """Desktop capture source: virtual speaker monitor when enabled, else desktop_device."""
+        audio = self.project.audio
+        if bool(getattr(audio, "virtual_speaker", False)):
+            bus = getattr(self, "vspeaker_bus", None)
+            if bus is not None and bus.active:
+                return bus.monitor_source
+            if bus is not None and bus.error:
+                self.report.virtual_speaker_error = bus.error
+        return str(audio.desktop_device or "").strip()
+
     def _build_audio(self) -> None:
         assert self.pipeline is not None
         # Not ignore_inactive_pads: when the mixer's first (timed) aggregation
@@ -103,7 +114,14 @@ class AudioMixin:
         self._pre_desktop_tee = None
         self._mic_raw_tee = None
 
-        desktop = self.project.audio.desktop_device
+        desktop = self._effective_desktop_device()
+        if bool(getattr(self.project.audio, "virtual_speaker", False)):
+            bus = getattr(self, "vspeaker_bus", None)
+            if bus is not None and bus.active:
+                self.report.virtual_speaker = bus.description
+                self.report.virtual_speaker_error = ""
+            elif bus is None:
+                self.report.virtual_speaker_error = "virtual speaker is not running"
         if desktop:
             # Separate pre-desktop bus so virtual mic "no_desktop" routing sends
             # Mic + Music + Video to call apps without echoing desktop audio back!
@@ -471,7 +489,7 @@ class AudioMixin:
             muted=bool(audio.media_muted),
             local_monitor=bool(getattr(audio, "media_monitor", False)),
             monitor_device=str(audio.monitor_device or ""),
-            desktop_device=str(audio.desktop_device or ""),
+            desktop_device=self._effective_desktop_device(),
         )
         missing = player.set_tracks(wanted, autoplay=False)
         if missing:
@@ -621,6 +639,32 @@ class AudioMixin:
         self._sync_media_report()
         return pos
 
+    def music_insert_next(self, items: list[str]) -> int:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return 0
+        added = player.insert_next(items)
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return added
+
+    def music_reorder_tracks(self, ordered_items: list[str]) -> bool:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return False
+        ok = player.reorder_tracks(ordered_items)
+        self._sync_media_report()
+        return ok
+
+    def music_play_at(self, index: int, *, position_s: float = 0.0, paused: bool = False) -> bool:
+        player = getattr(self, "music_player", None)
+        if player is None:
+            return False
+        ok = player.play_at(index, position_s=position_s, paused=paused)
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        return ok
+
     def music_clear(self) -> None:
         player = getattr(self, "music_player", None)
         if player is not None:
@@ -648,7 +692,7 @@ class AudioMixin:
             player.set_local_monitor(
                 bool(enabled),
                 device=str(self.project.audio.monitor_device or ""),
-                desktop_device=str(self.project.audio.desktop_device or ""),
+                desktop_device=self._effective_desktop_device(),
                 master_monitor_active=bool(self.report.audio_monitor),
             )
 
@@ -938,7 +982,7 @@ class AudioMixin:
             # Feedback guard: monitoring to the device whose monitor source is
             # captured as desktop audio loops (audit item 9).  PulseAudio names
             # a sink's monitor source "<sink>.monitor".
-            desktop = (audio.desktop_device or "").strip()
+            desktop = self._effective_desktop_device()
             monitor = (audio.monitor_device or "").strip()
             desktop_sink = desktop[:-8] if desktop.endswith(".monitor") else desktop
             resolved_monitor = monitor

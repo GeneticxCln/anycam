@@ -57,21 +57,29 @@ def hardware_free_environment(request):
 
     from anycam import config as anycam_config
     from anycam import portal, privileged
+    from anycam.engine import audio_helpers
 
     def no_portal(*_args, **_kwargs):
         raise portal.PortalError(
             "hardware-free test environment: no desktop portal")
 
     orig_run = anycam_config.run
+    orig_run_stdout = anycam_config._run_stdout
     orig_subprocess_run = subprocess.run
+    orig_list_audio_sources = anycam_config.list_audio_sources
     orig_list_audio_sinks = anycam_config.list_audio_sinks
     orig_vcam_exclusive_caps = anycam_config.vcam_exclusive_caps
     orig_vcam_udev_capabilities = anycam_config.vcam_udev_capabilities
     orig_refresh_vcam_udev = anycam_config.refresh_vcam_udev
     orig_run_as_root = privileged.run_as_root
 
+    def fake_list_audio_sources(*args, **kwargs):
+        if anycam_config.run is not orig_run or anycam_config._run_stdout is not orig_run_stdout:
+            return orig_list_audio_sources(*args, **kwargs)
+        return []
+
     def fake_list_audio_sinks(*args, **kwargs):
-        if anycam_config.run is not orig_run:
+        if anycam_config.run is not orig_run or anycam_config._run_stdout is not orig_run_stdout:
             return orig_list_audio_sinks(*args, **kwargs)
         return []
 
@@ -100,7 +108,7 @@ def hardware_free_environment(request):
 
     patch = pytest.MonkeyPatch()
     patch.setattr(anycam_config, "list_video_devices", lambda *a, **k: [])
-    patch.setattr(anycam_config, "list_audio_sources", lambda *a, **k: [])
+    patch.setattr(anycam_config, "list_audio_sources", fake_list_audio_sources)
     patch.setattr(anycam_config, "list_audio_sinks", fake_list_audio_sinks)
     patch.setattr(anycam_config, "vcam_available", lambda device=None: False)
     patch.setattr(anycam_config, "vcam_exclusive_caps", fake_vcam_exclusive_caps)
@@ -108,6 +116,7 @@ def hardware_free_environment(request):
     patch.setattr(anycam_config, "refresh_vcam_udev", fake_refresh_vcam_udev)
     patch.setattr(privileged, "run_as_root", fake_run_as_root)
     patch.setattr(portal, "_connection", no_portal)
+    patch.setattr(audio_helpers, "audio_server_socket", lambda _kind="": "")
     try:
         yield True
     finally:

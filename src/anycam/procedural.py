@@ -651,6 +651,240 @@ class DigitalRain:
         return _to_rgba(np.clip(image, 0.0, 1.0))
 
 
+class _BackdropAudio:
+    """Lightweight live audio energy tracker for beat-reactive stage backdrops."""
+
+    def __init__(self) -> None:
+        self._channels: dict[str, tuple[float, float]] = {}
+        self._ema = 0.0
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._channels[channel] = (max(float(peak_db), float(rms_db) + 5.0), time.monotonic())
+
+    def energy(self, t: float) -> float:
+        now = time.monotonic()
+        best = -100.0
+        for key in ("media", "master", "desktop", "mic"):
+            rec = self._channels.get(key)
+            if rec is not None and now - rec[1] <= 0.7 and rec[0] > best:
+                best = rec[0]
+        if best > -58.0:
+            raw = max(0.0, min(1.0, (best + 52.0) / 48.0))
+            self._ema = self._ema * 0.65 + raw * 0.35
+            return self._ema
+        self._ema *= 0.85
+        beat = float(np.exp(-((t * 2.0) % 1.0) * 4.5))
+        return 0.35 + 0.45 * beat
+
+
+class ClubStage:
+    """Neon DJ club stage with perspective floor, overhead LED rig & sweeping spotlights."""
+
+    label = "Neon club stage"
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _BackdropAudio()
+        xs, ys = _grid(width, height)
+        self.nx = (xs / max(1, width - 1) - 0.5) * 2.0
+        self.ny = ys / max(1, height - 1)
+        self.horizon = 0.58
+        self.is_floor = self.ny >= self.horizon
+        depth = np.where(self.is_floor, np.maximum(0.03, self.ny - self.horizon), 1.0)
+        self.fx = self.nx / (depth * 2.6)
+        self.fz = 0.45 / depth
+        self.sky_grad = np.clip(1.0 - self.ny / self.horizon, 0.0, 1.0)
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        e = self._audio.energy(t)
+        # Deep indigo/violet club atmosphere
+        bg = np.stack([
+            0.04 + 0.06 * (1.0 - self.sky_grad),
+            0.02 + 0.03 * (1.0 - self.sky_grad),
+            0.10 + 0.12 * (1.0 - self.sky_grad),
+        ], axis=-1).astype(np.float32)
+
+        # 3 sweeping overhead concert spotlights
+        beam_cols = ((0.18, 0.88, 1.0), (1.0, 0.22, 0.72), (0.68, 0.32, 1.0))
+        for idx, (ox, col) in enumerate(zip((-0.68, 0.0, 0.68), beam_cols)):
+            sweep = float(np.sin(t * (1.1 + idx * 0.27) + idx * 1.6)) * 0.55
+            dx = self.nx - ox
+            dy = np.maximum(0.02, self.ny + 0.06)
+            ang = np.arctan2(dx, dy) - sweep
+            cone = np.exp(-(ang * ang) / (0.018 + 0.014 * e)) * np.exp(-dy * 1.1)
+            bg += cone[..., None] * np.asarray(col, np.float32) * (0.45 + 0.55 * e)
+
+        # Glowing stage horizon equalizer bar
+        eq_wave = 0.04 + 0.08 * e * (0.5 + 0.5 * np.sin(self.nx * 14.0 + t * 5.0) * np.cos(self.nx * 5.0 - t * 2.3))
+        bar = np.exp(-((self.ny - (self.horizon - eq_wave * 0.5)) / (0.015 + eq_wave * 0.4)) ** 2)
+        bg += bar[..., None] * np.asarray((0.25, 0.92, 1.0), np.float32) * (0.4 + 0.6 * e)
+
+        # Perspective glowing club dancefloor grid
+        gx = np.abs(((self.fx + t * 0.25) % 1.0) - 0.5)
+        gz = np.abs(((self.fz - t * 1.4) % 1.0) - 0.5)
+        line = np.maximum(np.exp(-((0.5 - gx) * 18.0) ** 2), np.exp(-((0.5 - gz) * 18.0) ** 2))
+        floor_fade = np.where(self.is_floor, np.clip((self.ny - self.horizon) * 3.0, 0.0, 1.0), 0.0)
+        bg += (line * floor_fade)[..., None] * np.asarray((0.95, 0.25, 0.78), np.float32) * (0.45 + 0.5 * e)
+        return _to_rgba(np.clip(bg, 0.0, 1.0))
+
+
+class DiscoFloor:
+    """Illuminated 3D retro multi-color LED dancefloor tiles pulsing to the beat."""
+
+    label = "Disco dancefloor"
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _BackdropAudio()
+        xs, ys = _grid(width, height)
+        self.nx = (xs / max(1, width - 1) - 0.5) * 2.0
+        self.ny = ys / max(1, height - 1)
+        self.horizon = 0.42
+        self.is_floor = self.ny >= self.horizon
+        depth = np.where(self.is_floor, np.maximum(0.035, self.ny - self.horizon), 1.0)
+        self.fx = self.nx / (depth * 1.45)
+        self.fz = 0.75 / depth
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        e = self._audio.energy(t)
+        # Sparkling dark disco sky above horizon
+        sky_glow = np.exp(-((self.ny - self.horizon) * 4.5) ** 2)
+        image = np.stack([
+            0.05 + 0.22 * sky_glow * (0.6 + 0.4 * e),
+            0.02 + 0.08 * sky_glow,
+            0.12 + 0.28 * sky_glow,
+        ], axis=-1).astype(np.float32)
+
+        # Perspective animated LED dancefloor tiles
+        tx = np.floor(self.fx)
+        tz = np.floor(self.fz - t * 1.6)
+        lx = self.fx - tx
+        lz = (self.fz - t * 1.6) - tz
+        grout = ((lx > 0.07) & (lx < 0.93) & (lz > 0.07) & (lz < 0.93)).astype(np.float32)
+        tile_seed = np.sin(tx * 12.9898 + tz * 78.233) * 43758.5453
+        tile_phase = tile_seed - np.floor(tile_seed)
+        pulse = 0.32 + 0.68 * (0.5 + 0.5 * np.sin(t * 4.5 + tile_phase * TWO_PI)) * (0.55 + 0.65 * e)
+        hue = (tile_phase + t * 0.08) % 1.0
+        col = _palette(hue, (0.6, 0.75, 0.9))
+        fade = np.where(self.is_floor, np.clip((self.ny - self.horizon) * 2.8, 0.0, 1.0), 0.0)
+        floor_rgb = col * (grout * pulse * fade)[..., None]
+        image = np.where(self.is_floor[..., None], image * 0.25 + floor_rgb, image)
+        return _to_rgba(np.clip(image, 0.0, 1.0))
+
+
+class FestivalWall:
+    """Pulsing concert LED video wall tiles and neon equalizer wave spectrum."""
+
+    label = "Festival LED wall"
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _BackdropAudio()
+        xs, ys = _grid(width, height)
+        self.nx = xs / max(1, width - 1)
+        self.ny = ys / max(1, height - 1)
+        cols_n = 24
+        rows_n = 14
+        self.col_idx = np.floor(self.nx * cols_n).astype(np.float32)
+        self.row_idx = np.floor((1.0 - self.ny) * rows_n).astype(np.float32)
+        self.cols_n = float(cols_n)
+        self.rows_n = float(rows_n)
+        cx = (self.nx * cols_n) % 1.0
+        cy = (self.ny * rows_n) % 1.0
+        self.cell = ((cx > 0.10) & (cx < 0.90) & (cy > 0.12) & (cy < 0.88)).astype(np.float32)
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        e = self._audio.energy(t)
+        col_norm = self.col_idx / self.cols_n
+        # Symmetric festival stage EQ heights across columns
+        sym = np.abs(col_norm - 0.5) * 2.0
+        h_wave = (
+            0.22
+            + 0.42 * (1.0 - sym * 0.55) * (0.5 + 0.5 * np.sin(self.col_idx * 0.65 + t * 5.2))
+            + 0.34 * e * (0.5 + 0.5 * np.cos(self.col_idx * 1.1 - t * 6.8))
+        )
+        bar_rows = np.clip(h_wave, 0.08, 0.96) * self.rows_n
+        lit = np.clip(bar_rows - self.row_idx, 0.0, 1.0)
+        row_norm = self.row_idx / self.rows_n
+        hue = (0.52 - row_norm * 0.42 + t * 0.04) % 1.0
+        col = _palette(hue, (0.65, 0.78, 0.95))
+        ambient = np.asarray((0.04, 0.05, 0.11), np.float32)
+        dim_tile = np.asarray((0.08, 0.10, 0.18), np.float32) * self.cell[..., None]
+        image = ambient + dim_tile + col * (lit * self.cell * (0.65 + 0.55 * e))[..., None]
+        return _to_rgba(np.clip(image, 0.0, 1.0))
+
+
+class SynthwaveStage:
+    """Retro synthwave glowing segmented sun over a scrolling neon laser horizon grid."""
+
+    label = "Synthwave stage"
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self._audio = _BackdropAudio()
+        xs, ys = _grid(width, height)
+        self.nx = (xs / max(1, width - 1) - 0.5) * 2.0
+        self.ny = ys / max(1, height - 1)
+        self.aspect = width / max(1.0, float(height))
+        self.horizon = 0.56
+        self.is_floor = self.ny >= self.horizon
+        depth = np.where(self.is_floor, np.maximum(0.028, self.ny - self.horizon), 1.0)
+        self.fx = self.nx / (depth * 2.4)
+        self.fz = 0.55 / depth
+        self.sun_dx = self.nx * self.aspect
+        self.sun_dy = (self.ny - 0.34) * 2.0
+
+    def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:
+        self._audio.set_audio_level(channel, peak_db, rms_db)
+
+    def frame(self, t: float) -> np.ndarray:
+        e = self._audio.energy(t)
+        # Sunset gradient sky
+        s = np.clip(self.ny / self.horizon, 0.0, 1.0)
+        sky = np.stack([
+            0.08 + 0.42 * (s ** 2.2),
+            0.03 + 0.09 * (s ** 2.0),
+            0.22 + 0.26 * np.sin(s * np.pi),
+        ], axis=-1).astype(np.float32)
+
+        # Glowing segmented retro sun pulsing gently to the beat
+        sun_r = 0.44 + 0.04 * e
+        dist = np.sqrt(self.sun_dx * self.sun_dx + self.sun_dy * self.sun_dy)
+        in_sun = (dist < sun_r) & (~self.is_floor)
+        # Classic horizontal retro scanline slices in the lower half of the sun
+        stripe = np.where(self.ny > 0.35, (np.sin((self.ny - t * 0.04) * 110.0) > -0.25), True)
+        sun_mask = (in_sun & stripe).astype(np.float32)
+        sun_v = np.clip((self.ny - 0.14) / 0.42, 0.0, 1.0)
+        sun_col = np.stack([
+            np.ones_like(sun_v),
+            np.clip(0.88 - sun_v * 0.72, 0.1, 1.0),
+            np.clip(0.22 + sun_v * 0.42, 0.1, 1.0),
+        ], axis=-1).astype(np.float32)
+        halo = np.exp(-((dist / sun_r) ** 2) * 1.8) * (~self.is_floor)
+        sky += halo[..., None] * np.asarray((0.55, 0.12, 0.38), np.float32) * (0.45 + 0.45 * e)
+        sky = np.where(sun_mask[..., None] > 0.5, sun_col, sky)
+
+        # Scrolling neon laser grid floor
+        gx = np.abs(((self.fx) % 1.0) - 0.5)
+        gz = np.abs(((self.fz - t * 1.9) % 1.0) - 0.5)
+        grid = np.maximum(np.exp(-((0.5 - gx) * 20.0) ** 2), np.exp(-((0.5 - gz) * 20.0) ** 2))
+        floor_base = np.asarray((0.06, 0.02, 0.14), np.float32)
+        floor_line = np.asarray((0.15, 0.92, 1.0), np.float32) * (0.55 + 0.45 * e)
+        h_glow = np.exp(-((self.ny - self.horizon) * 26.0) ** 2)[..., None] * np.asarray((1.0, 0.25, 0.75), np.float32)
+        floor = floor_base + grid[..., None] * floor_line + h_glow
+        image = np.where(self.is_floor[..., None], floor, sky)
+        return _to_rgba(np.clip(image, 0.0, 1.0))
+
+
 GENERATORS = {
     "tunnel": Tunnel,
     "starfield": Starfield,
@@ -669,6 +903,10 @@ GENERATORS = {
     "halftone": Halftone,
     "vhs": VHS,
     "rain": DigitalRain,
+    "club-stage": ClubStage,
+    "disco-floor": DiscoFloor,
+    "festival-wall": FestivalWall,
+    "synthwave-stage": SynthwaveStage,
 }
 # Names saved by earlier builds, which drew test patterns with a distortion.
 ALIASES = {"orbit": "starfield", "pulse": "ripples", "warp": "plasma"}

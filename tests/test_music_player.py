@@ -177,15 +177,18 @@ def test_local_music_monitor_respects_server_and_desktop_feedback_guard(tmp_path
         gain_db=-6.0,
         muted=True,
     )
-    p3.set_tracks([tone], autoplay=True)
+    pipe = p3._build_pipeline_for(tone)
     try:
         assert p3.monitor_error == ""
-        assert p3._pipeline.get_by_name("music_mon_sink") is not None
+        mon_sink = pipe.get_by_name("music_mon_sink")
+        assert mon_sink is not None
+        assert mon_sink.get_property("device") == "alsa_output.headphones"
         assert p3._mon_volume is not None
         assert p3._mon_volume.get_property("mute") is True
         p3.set_muted(False)
         assert p3._mon_volume.get_property("mute") is False
     finally:
+        pipe.set_state(music.Gst.State.NULL)
         p3.stop()
 
 

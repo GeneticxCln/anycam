@@ -140,7 +140,8 @@ class OutputsMixin:
         if (self.audio_on or bool(audio.media_file) or bool(audio.media_playlist)
                 or bool(getattr(audio, "media_monitor", False))
                 or bool(audio.desktop_device) or bool(audio.monitor_device)
-                or bool(audio.virtual_mic)):
+                or bool(audio.virtual_mic)
+                or bool(getattr(audio, "virtual_speaker", False))):
             return True
         if recorder is not None and getattr(recorder, "has_audio", False):
             return True
@@ -733,6 +734,72 @@ class OutputsMixin:
             self.engine.attach_vmic(self._vmic_output)
         else:
             self.restart_engine()
+
+    # ---------------------------------------- session-owned virtual speaker
+    def _start_vspeaker_bus(self) -> bool:
+        """Start (or reuse) the persistent opt-in virtual speaker sink across rebuilds."""
+        from ..engine.outputs.vspeaker import VIRTUAL_SPEAKER_NAME, VirtualSpeakerBus
+
+        audio = self.project.audio
+        desc = str(getattr(audio, "virtual_speaker_name", "") or "").strip() or VIRTUAL_SPEAKER_NAME
+        target = str(getattr(audio, "virtual_speaker_output_device", "") or "").strip()
+        # Avoid double-monitoring if Master Monitor is already playing the mix locally
+        hear_locally = bool(getattr(audio, "virtual_speaker_hear_locally", True)) and not bool(audio.monitor_device)
+        bus = getattr(self, "_vspeaker_bus", None)
+        if bus is not None and bus.matches(desc, target, hear_locally):
+            return True
+        if bus is None:
+            bus = VirtualSpeakerBus()
+            self._vspeaker_bus = bus
+        return bus.start(desc, target_sink=target, hear_locally=hear_locally)
+
+    def _finish_vspeaker_bus(self) -> None:
+        bus = getattr(self, "_vspeaker_bus", None)
+        self._vspeaker_bus = None
+        if bus is None:
+            return
+        try:
+            bus.stop(restore_apps=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def toggle_virtual_speaker(self, enabled: bool | None = None) -> bool:
+        """Toggle the opt-in Virtual Speaker bus on/off."""
+        audio = self.project.audio
+        target = (not bool(getattr(audio, "virtual_speaker", False))) if enabled is None else bool(enabled)
+        audio.virtual_speaker = target
+        self._mark_dirty()
+        if hasattr(self, "virtual_speaker_check"):
+            self.virtual_speaker_check.blockSignals(True)
+            self.virtual_speaker_check.setChecked(target)
+            self.virtual_speaker_check.blockSignals(False)
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
+        if self.engine is None:
+            if not target:
+                self._finish_vspeaker_bus()
+            if hasattr(self, "_refresh_vspeaker_apps"):
+                self._refresh_vspeaker_apps()
+            return target
+        if not target:
+            self._finish_vspeaker_bus()
+            self.restart_engine()
+            if hasattr(self, "_refresh_vspeaker_apps"):
+                self._refresh_vspeaker_apps()
+            self._status("Virtual speaker off (routed apps restored)")
+            return False
+        if not self._start_vspeaker_bus():
+            err = self._vspeaker_bus.error if self._vspeaker_bus is not None else "could not start virtual speaker"
+            if getattr(self.engine, "report", None) is not None:
+                self.engine.report.virtual_speaker = ""
+                self.engine.report.virtual_speaker_error = err
+            self._status(f"Virtual speaker unavailable: {err}")
+            return False
+        self.restart_engine()
+        if hasattr(self, "_refresh_vspeaker_apps"):
+            self._refresh_vspeaker_apps()
+        self._status(f"Virtual speaker live: {self._vspeaker_bus.description}")
+        return True
 
     # ---------------------------------------- on-demand loopback wake/sleep
     def _sync_vcam_consumer_monitor(self) -> None:

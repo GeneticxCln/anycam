@@ -140,6 +140,69 @@ def _widget_defaults(kind: str, *, vertical: bool = False) -> dict[str, Any]:
                         "accent": "#facc15",
                         "accent2": "#f59e0b",
                     })
+    elif kind == "neon_sign":
+        base.update(name="Neon Tube Sign", source="PARTY LIVE",
+                    color="#fff5fb", background="#0f141d00",
+                    widget_data={
+                        "text": "PARTY LIVE",
+                        "subtitle": "DJ SET",
+                        "shape": "neon",
+                        "bg_opacity": 0,
+                        "accent": "#ff2e93",
+                        "accent2": "#22d3ee",
+                        "flicker": True,
+                        "audio_source": "auto",
+                        "reactivity": 1.25,
+                    })
+    elif kind == "vinyl_deck":
+        base.update(name="DJ Vinyl Deck", source="DJ Vinyl Deck",
+                    color="#ffffff", background="#0f141d00",
+                    widget_data={
+                        "label": "DJ LIVE",
+                        "shape": "minimal",
+                        "bg_opacity": 0,
+                        "accent": "#22d3ee",
+                        "accent2": "#f43f5e",
+                        "spin_speed": 1.0,
+                        "audio_source": "auto",
+                        "reactivity": 1.3,
+                    })
+    elif kind == "beat_ring":
+        base.update(name="Beat Halo Ring", source="Beat Halo Ring",
+                    color="#ffffff", background="#0f141d00",
+                    widget_data={
+                        "ring_style": "circle",
+                        "shape": "minimal",
+                        "bg_opacity": 0,
+                        "accent": "#a855f7",
+                        "accent2": "#22d3ee",
+                        "audio_source": "auto",
+                        "reactivity": 1.35,
+                    })
+    elif kind == "vu_meter":
+        base.update(name="Club VU Meter", source="Club VU Meter",
+                    color="#f8fafc", background="#0f141d99",
+                    widget_data={
+                        "title": "VU METER",
+                        "shape": "glass",
+                        "bg_opacity": 55,
+                        "accent": "#22c55e",
+                        "accent2": "#f43f5e",
+                        "audio_source": "auto",
+                        "reactivity": 1.25,
+                    })
+    elif kind == "hype_meter":
+        base.update(name="Party Hype Gauge", source="Party Hype Gauge",
+                    color="#fff7ed", background="#140c0a99",
+                    widget_data={
+                        "label": "HYPE",
+                        "shape": "pill",
+                        "bg_opacity": 45,
+                        "accent": "#f97316",
+                        "accent2": "#facc15",
+                        "audio_source": "auto",
+                        "reactivity": 1.35,
+                    })
     elif kind == "timer":
         base.update(name="Countdown 05:00", source="countdown:300",
                     widget_data={"finish_text": "STARTING SOON!"})
@@ -544,6 +607,16 @@ class WidgetsPanelMixin:
             self._build_disco_ball_editor(lay, layer)
         elif kind == "countdown_banner":
             self._build_countdown_banner_editor(lay, layer)
+        elif kind == "neon_sign":
+            self._build_neon_sign_editor(lay, layer)
+        elif kind == "vinyl_deck":
+            self._build_vinyl_deck_editor(lay, layer)
+        elif kind == "beat_ring":
+            self._build_beat_ring_editor(lay, layer)
+        elif kind == "vu_meter":
+            self._build_vu_meter_editor(lay, layer)
+        elif kind == "hype_meter":
+            self._build_hype_meter_editor(lay, layer)
         elif kind == "web":
             self._build_web_editor(lay, layer)
         lay.addStretch(1)
@@ -1460,3 +1533,135 @@ class WidgetsPanelMixin:
             lay, layer, default_shape="neon",
             accent_key="accent", accent_default="#facc15",
             accent2_key="accent2", accent2_default="#f59e0b")
+
+    def _add_audio_reactivity_controls(self, lay: QVBoxLayout, layer: Layer, default_react: float = 1.25) -> None:
+        wd = layer.widget_data
+        audio_combo = QComboBox()
+        for key, lbl in widgets.AUDIO_REACTIVE_SOURCES.items():
+            audio_combo.addItem(lbl, key)
+        cur_src = str(wd.get("audio_source") or "auto")
+        audio_combo.setCurrentIndex(max(0, audio_combo.findData(cur_src)))
+        react_sl = QSlider(Qt.Orientation.Horizontal)
+        react_sl.setRange(3, 25)
+        react_sl.setValue(max(3, min(25, int(round(float(wd.get("reactivity", default_react) or default_react) * 10)))))
+
+        def _apply(*_):
+            layer.widget_data["audio_source"] = str(audio_combo.currentData() or "auto")
+            layer.widget_data["reactivity"] = react_sl.value() / 10.0
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        audio_combo.currentIndexChanged.connect(_apply)
+        react_sl.valueChanged.connect(_apply)
+        lay.addWidget(QLabel("Audio reactive source"))
+        lay.addWidget(audio_combo)
+        lay.addWidget(QLabel("Audio reactivity"))
+        lay.addWidget(react_sl)
+
+    def _build_neon_sign_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        txt_edit = QLineEdit(str(wd.get("text") or "PARTY LIVE"))
+        sub_edit = QLineEdit(str(wd.get("subtitle") or ""))
+        sub_edit.setPlaceholderText("Optional subtitle (e.g. DJ SET)")
+        flick_chk = QCheckBox("Neon tube micro-flicker")
+        flick_chk.setChecked(bool(wd.get("flicker", True)))
+
+        def apply_neon(*_):
+            layer.widget_data["text"] = txt_edit.text().strip() or "PARTY LIVE"
+            layer.widget_data["subtitle"] = sub_edit.text().strip()
+            layer.widget_data["flicker"] = bool(flick_chk.isChecked())
+            layer.name = layer.widget_data["text"][:32]
+            self._refresh_widget_list_label(layer)
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        txt_edit.textEdited.connect(apply_neon)
+        sub_edit.textEdited.connect(apply_neon)
+        flick_chk.toggled.connect(apply_neon)
+
+        lay.addWidget(QLabel("Neon sign text"))
+        lay.addWidget(txt_edit)
+        lay.addWidget(QLabel("Subtitle"))
+        lay.addWidget(sub_edit)
+        lay.addWidget(flick_chk)
+        self._add_audio_reactivity_controls(lay, layer, default_react=1.25)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="neon",
+            accent_key="accent", accent_default="#ff2e93",
+            accent2_key="accent2", accent2_default="#22d3ee")
+
+    def _build_vinyl_deck_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        lbl_edit = QLineEdit(str(wd.get("label") or "DJ LIVE"))
+        lbl_edit.setPlaceholderText("Fallback label when no song is playing")
+        spin_sl = QSlider(Qt.Orientation.Horizontal)
+        spin_sl.setRange(2, 30)
+        spin_sl.setValue(max(2, min(30, int(round(float(wd.get("spin_speed", 1.0) or 1.0) * 10)))))
+
+        def apply_vinyl(*_):
+            layer.widget_data["label"] = lbl_edit.text().strip() or "DJ LIVE"
+            layer.widget_data["spin_speed"] = spin_sl.value() / 10.0
+            self._schedule_widget_live_update(layer, immediate=True)
+
+        lbl_edit.textEdited.connect(apply_vinyl)
+        spin_sl.valueChanged.connect(apply_vinyl)
+
+        lay.addWidget(QLabel("Deck label"))
+        lay.addWidget(lbl_edit)
+        lay.addWidget(QLabel("Spin speed"))
+        lay.addWidget(spin_sl)
+        self._add_audio_reactivity_controls(lay, layer, default_react=1.3)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="minimal",
+            accent_key="accent", accent_default="#22d3ee",
+            accent2_key="accent2", accent2_default="#f43f5e")
+
+    def _build_beat_ring_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        style_combo = QComboBox()
+        for key, lbl in (("circle", "Circle halo + EQ ticks"), ("hex", "Hexagon halo + EQ ticks"),
+                         ("frame", "Rounded webcam border")):
+            style_combo.addItem(lbl, key)
+        cur = str(wd.get("ring_style") or "circle")
+        style_combo.setCurrentIndex(max(0, style_combo.findData(cur)))
+        style_combo.currentIndexChanged.connect(
+            lambda _i: (layer.widget_data.__setitem__("ring_style", str(style_combo.currentData() or "circle")),
+                        self._schedule_widget_live_update(layer, immediate=True)))
+        lay.addWidget(QLabel("Halo form"))
+        lay.addWidget(style_combo)
+        self._add_audio_reactivity_controls(lay, layer, default_react=1.35)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="minimal",
+            accent_key="accent", accent_default="#a855f7",
+            accent2_key="accent2", accent2_default="#22d3ee")
+
+    def _build_vu_meter_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        title_edit = QLineEdit(str(wd.get("title") or "VU METER"))
+        title_edit.textEdited.connect(
+            lambda txt: (layer.widget_data.__setitem__("title", txt.strip()),
+                         self._schedule_widget_live_update(layer, immediate=True)))
+        lay.addWidget(QLabel("Meter label"))
+        lay.addWidget(title_edit)
+        self._add_audio_reactivity_controls(lay, layer, default_react=1.25)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="glass",
+            accent_key="accent", accent_default="#22c55e",
+            accent2_key="accent2", accent2_default="#f43f5e")
+
+    def _build_hype_meter_editor(self, lay: QVBoxLayout, layer: Layer) -> None:
+        wd = layer.widget_data
+        lbl_edit = QLineEdit(str(wd.get("label") or "HYPE"))
+        lbl_edit.textEdited.connect(
+            lambda txt: (layer.widget_data.__setitem__("label", txt.strip() or "HYPE"),
+                         self._schedule_widget_live_update(layer, immediate=True)))
+        boost_btn = QPushButton("🔥 +Boost Hype")
+        boost_btn.setObjectName("primary")
+        boost_btn.clicked.connect(
+            lambda: self.engine.control_overlay(layer.id, "boost", 0.40) if self.engine is not None else None)
+        lay.addWidget(QLabel("Gauge label"))
+        lay.addWidget(lbl_edit)
+        lay.addWidget(boost_btn)
+        self._add_audio_reactivity_controls(lay, layer, default_react=1.35)
+        self._add_shape_and_colors_controls(
+            lay, layer, default_shape="pill",
+            accent_key="accent", accent_default="#f97316",
+            accent2_key="accent2", accent2_default="#facc15")

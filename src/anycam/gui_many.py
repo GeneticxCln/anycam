@@ -768,6 +768,16 @@ class ManyCamWindow(AnyCamWindow):
         self.dock_vmic_btn.setAccessibleName("Toggle virtual microphone")
         self.dock_vmic_btn.toggled.connect(self._dock_vmic_toggled)
         hdr.addWidget(self.dock_vmic_btn)
+        self.dock_vspeaker_btn = QPushButton("VSpk")
+        self.dock_vspeaker_btn.setObjectName("widgetActionBtn")
+        self.dock_vspeaker_btn.setCheckable(True)
+        self.dock_vspeaker_btn.setChecked(bool(getattr(self.project.audio, "virtual_speaker", False)))
+        self.dock_vspeaker_btn.setFixedHeight(20)
+        self.dock_vspeaker_btn.setToolTip(
+            "Toggle AnyCam Virtual Speaker (route Game/Chrome/Spotify to stream without Discord/pings)")
+        self.dock_vspeaker_btn.setAccessibleName("Toggle virtual speaker")
+        self.dock_vspeaker_btn.toggled.connect(self._dock_vspeaker_toggled)
+        hdr.addWidget(self.dock_vspeaker_btn)
         unit = QLabel("dB")
         unit.setObjectName("muted")
         hdr.addWidget(unit)
@@ -858,6 +868,13 @@ class ManyCamWindow(AnyCamWindow):
                 self.dock_vmic_btn.setChecked(want_vmic)
                 self.dock_vmic_btn.blockSignals(False)
             self.dock_vmic_btn.setText("VMic ●" if want_vmic else "VMic")
+        if hasattr(self, "dock_vspeaker_btn"):
+            want_vspk = bool(getattr(audio, "virtual_speaker", False))
+            if self.dock_vspeaker_btn.isChecked() != want_vspk:
+                self.dock_vspeaker_btn.blockSignals(True)
+                self.dock_vspeaker_btn.setChecked(want_vspk)
+                self.dock_vspeaker_btn.blockSignals(False)
+            self.dock_vspeaker_btn.setText("VSpk ●" if want_vspk else "VSpk")
         if hasattr(self, "_sync_music_ui"):
             self._sync_music_ui()
 
@@ -869,6 +886,16 @@ class ManyCamWindow(AnyCamWindow):
             self._mark_dirty()
         if hasattr(self, "dock_vmic_btn"):
             self.dock_vmic_btn.setText("VMic ●" if bool(self.project.audio.virtual_mic) else "VMic")
+
+    def _dock_vspeaker_toggled(self, checked: bool) -> None:
+        if hasattr(self, "toggle_virtual_speaker"):
+            self.toggle_virtual_speaker(bool(checked))
+        else:
+            self.project.audio.virtual_speaker = bool(checked)
+            self._mark_dirty()
+        if hasattr(self, "dock_vspeaker_btn"):
+            self.dock_vspeaker_btn.setText(
+                "VSpk ●" if bool(getattr(self.project.audio, "virtual_speaker", False)) else "VSpk")
 
     def _dock_mic_mute_toggled(self, muted: bool) -> None:
         if hasattr(self, "mute_check"):

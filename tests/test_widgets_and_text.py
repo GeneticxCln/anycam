@@ -750,3 +750,77 @@ def test_palette_theme_and_bg_opacity_sync_color_swatch_state(qapp):
     finally:
         win.engine = None
         win.close()
+
+
+def test_party_stage_overlay_animations_and_switcher_audio_reactivity():
+    from anycam import particles
+
+    stage_keys = (
+        "stage-spotlights", "stage-pyro", "stage-fog", "bass-shockwave",
+        "neon-stage-frame", "crowd-glowsticks", "stage-lightning", "party-streamers",
+    )
+    for key in stage_keys:
+        assert key in particles.PRESETS
+        gen, sz = particles.make(key, 480, 270)
+        sw = particles.Switcher(gen, sz[0], sz[1])
+        sw.set_audio_level("media", -3.0, -6.0)
+        f1 = sw.frame(2.55)
+        f2 = sw.frame(2.95)
+        assert f1.shape == (sz[1], sz[0], 4) and f1.dtype == np.uint8
+        assert (f1[:, :, 3] > 0).mean() > 0.004, f"{key} frame was blank"
+        assert not np.array_equal(f1, f2), f"{key} did not animate"
+
+    # Switcher retains audio levels across live animation swaps
+    sw = particles.Switcher(*particles.make("laser-beams", 320, 180)[0:1], 320, 180)
+    sw.set_audio_level("media", -2.0, -5.0)
+    sw.set_source("bass-shockwave")
+    assert "media" in sw.generator._audio._channels
+
+
+def test_party_stage_backdrops_and_new_party_widgets_render_and_react(qapp):
+    from anycam import procedural
+    from anycam.gui_many import ManyCamWindow
+
+    for key in ("club-stage", "disco-floor", "festival-wall", "synthwave-stage"):
+        assert key in procedural.GENERATORS
+        gen = procedural.GENERATORS[key](320, 180)
+        gen.set_audio_level("media", -3.0, -6.0)
+        f1 = gen.frame(1.0)
+        f2 = gen.frame(1.6)
+        assert f1.shape == (180, 320, 4) and f1.dtype == np.uint8
+        assert not np.array_equal(f1, f2), f"backdrop {key} did not animate"
+
+    widget_cases = (
+        (widgets.NeonSignWidget(300, 100, {"text": "PARTY", "bg_opacity": 0}),),
+        (widgets.VinylDeckWidget(180, 180, {"label": "DJ", "bg_opacity": 0}),),
+        (widgets.BeatRingWidget(180, 180, {"ring_style": "hex", "bg_opacity": 0}),),
+        (widgets.VuMeterWidget(240, 120, {"title": "VU", "bg_opacity": 55}),),
+        (widgets.HypeMeterWidget(96, 180, {"label": "HYPE", "bg_opacity": 45}),),
+    )
+    for (wobj,) in widget_cases:
+        wobj.set_audio_level("media", -3.0, -6.0)
+        if hasattr(wobj, "set_music_track"):
+            wobj.set_music_track("Club Anthem", "AnyCam DJ")
+        if hasattr(wobj, "boost"):
+            wobj.boost(0.3)
+        f1 = wobj.frame(1.0)
+        f2 = wobj.frame(1.5)
+        assert f1.dtype == np.uint8 and f1.ndim == 3 and f1.shape[2] == 4
+        assert int(f1[:, :, 3].max()) > 120
+        assert not np.array_equal(f1, f2), f"{type(wobj).__name__} did not animate"
+
+    # GUI can add and open live editors for all 5 new party widgets
+    win = ManyCamWindow(default_project())
+    win.headless = True
+    win._persist = False
+    try:
+        fake_engine = mock.MagicMock()
+        fake_engine.add_layer.return_value = True
+        fake_engine.update_overlay.return_value = True
+        win.engine = fake_engine
+        for kind in ("neon_sign", "vinyl_deck", "beat_ring", "vu_meter", "hype_meter"):
+            layer = win.add_widget(kind)
+            assert layer is not None and layer.kind == kind
+    finally:
+        win.engine = None
+        win.close()

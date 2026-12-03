@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .. import config
@@ -103,6 +103,7 @@ class AudioPanelMixin:
         layout.addWidget(self._mixer_group())
         layout.addWidget(self._sync_group())
         layout.addWidget(self._outputs_group())
+        layout.addWidget(self._virtual_speaker_group())
 
         layout.addStretch(1)
         return page
@@ -220,6 +221,70 @@ class AudioPanelMixin:
         grid.addWidget(self.audio_output_note, 5, 0, 1, 2)
         return box
 
+    def _virtual_speaker_group(self) -> QGroupBox:
+        from ..engine.outputs import vspeaker
+
+        box = QGroupBox("Virtual speaker (per-app stream audio)")
+        grid = QGridLayout(box)
+
+        self.virtual_speaker_check = QCheckBox(
+            f"Enable \u201c{vspeaker.VIRTUAL_SPEAKER_NAME}\u201d (route selected apps to stream)")
+        self.virtual_speaker_check.setChecked(bool(getattr(self.project.audio, "virtual_speaker", False)))
+        self.virtual_speaker_check.setToolTip(
+            "Creates a dedicated PipeWire/PulseAudio virtual speaker so you can route Game, Chrome, "
+            "or Spotify to stream while keeping Discord & pings on your headphones (and zero feedback with Music)")
+        self.virtual_speaker_check.toggled.connect(self._virtual_speaker_toggled)
+        grid.addWidget(self.virtual_speaker_check, 0, 0, 1, 2)
+
+        self.vspeaker_hear_check = QCheckBox("Hear routed apps locally in headphones / speakers")
+        self.vspeaker_hear_check.setChecked(
+            bool(getattr(self.project.audio, "virtual_speaker_hear_locally", True)))
+        self.vspeaker_hear_check.setToolTip(
+            "Forwards audio sent to AnyCam Virtual Speaker straight to your headphones "
+            "(auto-paused when Master Monitor is enabled to avoid double audio)")
+        self.vspeaker_hear_check.toggled.connect(self._vspeaker_settings_changed)
+        grid.addWidget(self.vspeaker_hear_check, 1, 0, 1, 2)
+
+        self.vspeaker_out_combo = QComboBox()
+        self.vspeaker_out_combo.addItem("Default hardware speakers", "")
+        for sink in config.list_audio_sinks():
+            self.vspeaker_out_combo.addItem(sink.description or sink.name, sink.name)
+        cur_out = str(getattr(self.project.audio, "virtual_speaker_output_device", "") or "")
+        self.vspeaker_out_combo.setCurrentIndex(max(0, self.vspeaker_out_combo.findData(cur_out)))
+        self.vspeaker_out_combo.currentIndexChanged.connect(self._vspeaker_settings_changed)
+        grid.addWidget(QLabel("Headphones / speakers"), 2, 0)
+        grid.addWidget(self.vspeaker_out_combo, 2, 1)
+
+        self.vspeaker_name_edit = QLineEdit(str(getattr(self.project.audio, "virtual_speaker_name", "") or ""))
+        self.vspeaker_name_edit.setPlaceholderText(vspeaker.VIRTUAL_SPEAKER_NAME)
+        self.vspeaker_name_edit.setToolTip("Display name shown in desktop sound settings and app audio pickers")
+        self.vspeaker_name_edit.editingFinished.connect(self._vspeaker_settings_changed)
+        grid.addWidget(QLabel("Virtual speaker name"), 3, 0)
+        grid.addWidget(self.vspeaker_name_edit, 3, 1)
+
+        app_hdr = QHBoxLayout()
+        app_hdr.setContentsMargins(0, 4, 0, 0)
+        app_hdr.addWidget(QLabel("Route running apps to stream"))
+        app_hdr.addStretch(1)
+        self.vspeaker_refresh_btn = QPushButton("Refresh apps")
+        self.vspeaker_refresh_btn.setObjectName("widgetActionBtn")
+        self.vspeaker_refresh_btn.clicked.connect(self._refresh_vspeaker_apps)
+        self.vspeaker_restore_btn = QPushButton("Restore all")
+        self.vspeaker_restore_btn.setObjectName("widgetActionBtn")
+        self.vspeaker_restore_btn.setToolTip("Move all routed apps back to your hardware speakers")
+        self.vspeaker_restore_btn.clicked.connect(self._restore_vspeaker_apps)
+        app_hdr.addWidget(self.vspeaker_refresh_btn)
+        app_hdr.addWidget(self.vspeaker_restore_btn)
+        grid.addLayout(app_hdr, 4, 0, 1, 2)
+
+        self._vspeaker_apps_syncing = False
+        self.vspeaker_apps_list = QListWidget()
+        self.vspeaker_apps_list.setMaximumHeight(110)
+        self.vspeaker_apps_list.setAccessibleName("Apps routed to virtual speaker")
+        self.vspeaker_apps_list.itemChanged.connect(self._vspeaker_app_item_changed)
+        grid.addWidget(self.vspeaker_apps_list, 5, 0, 1, 2)
+        return box
+
     def _voice_fx_changed(self, *_args) -> None:
         self.project.audio.mic_dynamics = str(self.dynamics_combo.currentData() or "off")
         self.project.audio.mic_eq = str(self.eq_combo.currentData() or "flat")
@@ -265,6 +330,90 @@ class AudioPanelMixin:
         elif self.engine is not None and self.project.audio.virtual_mic:
             self.restart_engine()
 
+    def _virtual_speaker_toggled(self, checked: bool) -> None:
+        if hasattr(self, "toggle_virtual_speaker"):
+            self.toggle_virtual_speaker(bool(checked))
+        else:
+            self.project.audio.virtual_speaker = bool(checked)
+            self._mark_dirty()
+
+    def _vspeaker_settings_changed(self, *_args) -> None:
+        self.project.audio.virtual_speaker_hear_locally = self.vspeaker_hear_check.isChecked()
+        self.project.audio.virtual_speaker_output_device = str(self.vspeaker_out_combo.currentData() or "")
+        self.project.audio.virtual_speaker_name = self.vspeaker_name_edit.text().strip()[:48]
+        self._mark_dirty()
+        if self.project.audio.virtual_speaker and self.engine is not None:
+            if hasattr(self, "_start_vspeaker_bus"):
+                self._start_vspeaker_bus()
+            self.restart_engine()
+
+    def _refresh_vspeaker_apps(self) -> None:
+        if not hasattr(self, "vspeaker_apps_list"):
+            return
+        from ..engine.outputs import vspeaker
+
+        bus = getattr(self, "_vspeaker_bus", None)
+        sink_name = bus.sink_name if bus is not None else vspeaker.VIRTUAL_SPEAKER_NODE_NAME
+        enabled = bool(getattr(self.project.audio, "virtual_speaker", False))
+        self._vspeaker_apps_syncing = True
+        try:
+            self.vspeaker_apps_list.clear()
+            apps = vspeaker.list_playback_apps(sink_name) if not getattr(self, "headless", False) else []
+            if not apps:
+                placeholder = QListWidgetItem(
+                    "Enable Virtual Speaker & start playing audio in an app, then click Refresh apps"
+                    if not enabled else "No active audio apps detected (play audio in Chrome/Spotify/Game and click Refresh)"
+                )
+                placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.vspeaker_apps_list.addItem(placeholder)
+                return
+            for app in apps:
+                item = QListWidgetItem(app.label)
+                item.setData(Qt.ItemDataRole.UserRole, app.index)
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(
+                    Qt.CheckState.Checked if app.routed_to_virtual else Qt.CheckState.Unchecked
+                )
+                self.vspeaker_apps_list.addItem(item)
+        finally:
+            self._vspeaker_apps_syncing = False
+
+    def _vspeaker_app_item_changed(self, item: QListWidgetItem) -> None:
+        if getattr(self, "_vspeaker_apps_syncing", False):
+            return
+        stream_id = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(stream_id, int):
+            return
+        from ..engine.outputs import vspeaker
+
+        want_virtual = item.checkState() == Qt.CheckState.Checked
+        if want_virtual and not bool(getattr(self.project.audio, "virtual_speaker", False)):
+            if hasattr(self, "toggle_virtual_speaker"):
+                self.toggle_virtual_speaker(True)
+        bus = getattr(self, "_vspeaker_bus", None)
+        sink_name = bus.sink_name if bus is not None else vspeaker.VIRTUAL_SPEAKER_NODE_NAME
+        if want_virtual:
+            ok = vspeaker.route_app_to_sink(stream_id, sink_name)
+            if ok:
+                self._status(f"Routed {item.text()} to AnyCam Virtual Speaker")
+        else:
+            fallback = (
+                str(getattr(self.project.audio, "virtual_speaker_output_device", "") or "").strip()
+                or vspeaker.default_hardware_sink(exclude=sink_name)
+            )
+            if fallback and vspeaker.route_app_to_sink(stream_id, fallback):
+                self._status(f"Moved {item.text()} back to headphones / speakers")
+
+    def _restore_vspeaker_apps(self) -> None:
+        from ..engine.outputs import vspeaker
+
+        bus = getattr(self, "_vspeaker_bus", None)
+        sink_name = bus.sink_name if bus is not None else vspeaker.VIRTUAL_SPEAKER_NODE_NAME
+        fallback = str(getattr(self.project.audio, "virtual_speaker_output_device", "") or "").strip()
+        moved = vspeaker.restore_routed_apps(sink_name, fallback_sink=fallback)
+        self._refresh_vspeaker_apps()
+        self._status(f"Restored {moved} app(s) to hardware speakers" if moved else "No routed apps to restore")
+
     def update_audio_meters(self) -> None:
         """Move the mixer bars (and bottom dock LED meters) to the latest levels."""
         bars = getattr(self, "meter_bars", None) or {}
@@ -286,7 +435,11 @@ class AudioPanelMixin:
                 f"Monitor unavailable: {report.audio_monitor_error}" if report.audio_monitor_error else "",
                 f"Virtual microphone: {report.virtual_mic}" if report.virtual_mic else "",
                 f"Virtual microphone unavailable: {report.virtual_mic_error}"
-                if report.virtual_mic_error else "") if text]
+                if report.virtual_mic_error else "",
+                f"Virtual speaker: {report.virtual_speaker}"
+                if getattr(report, "virtual_speaker", "") else "",
+                f"Virtual speaker unavailable: {report.virtual_speaker_error}"
+                if getattr(report, "virtual_speaker_error", "") else "") if text]
             text = "  ·  ".join(notes)
             if self.audio_output_note.text() != text:
                 self.audio_output_note.setText(text)

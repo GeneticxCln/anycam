@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import queue
 import shutil
 import signal
 import subprocess
@@ -125,6 +126,10 @@ class VirtualMicOutput:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._proc: subprocess.Popen | None = None
+        self._feed_proc: subprocess.Popen | None = None
+        self._feed_q: queue.Queue[bytes | None] = queue.Queue(maxsize=6)
+        self._feed_stop = threading.Event()
+        self._feed_thread: threading.Thread | None = None
         self._pulse_modules: list[str] = []
         self.backend: str = ""
         self.bus_name: str = VIRTUAL_MIC_BUS_NAME
@@ -150,7 +155,10 @@ class VirtualMicOutput:
             if not self._active:
                 return False
             if self.backend == "pipewire":
-                return self._proc is not None and self._proc.poll() is None
+                return (
+                    self._proc is not None and self._proc.poll() is None
+                    and self._feed_proc is not None and self._feed_proc.poll() is None
+                )
             if self.backend == "pulse":
                 return bool(self._pulse_modules)
             return False
@@ -193,7 +201,7 @@ class VirtualMicOutput:
             has_pw = bool(audio_helpers.audio_server_socket("pipewire"))
             has_pulse = bool(audio_helpers.audio_server_socket("pulse"))
 
-            if has_pw and shutil.which("pw-loopback") and Gst.ElementFactory.find("pipewiresink") is not None:
+            if has_pw and shutil.which("pw-loopback") and shutil.which("pw-cat"):
                 if self._start_pipewire():
                     return True
 
@@ -205,22 +213,58 @@ class VirtualMicOutput:
                 self.error = "PipeWire is not running (no PipeWire or PulseAudio server)"
             elif has_pw and not shutil.which("pw-loopback"):
                 self.error = "pw-loopback is not installed (install pipewire-utils) and PulseAudio fallback failed"
-            elif has_pw and Gst.ElementFactory.find("pipewiresink") is None:
-                self.error = "GStreamer pipewiresink is not installed"
+            elif has_pw and not shutil.which("pw-cat"):
+                self.error = "pw-cat is not installed (install pipewire-utils) and PulseAudio fallback failed"
             elif not self.error:
                 self.error = "could not start virtual microphone backend"
             return False
+
+    def _enqueue_pcm(self, data: bytes) -> None:
+        """Queue raw F32LE PCM for the pw-cat feeder thread (O(1), never blocks GStreamer)."""
+        if not data or self._feed_stop.is_set():
+            return
+        try:
+            self._feed_q.put_nowait(data)
+        except queue.Full:
+            try:
+                self._feed_q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._feed_q.put_nowait(data)
+            except queue.Full:
+                pass
+
+    def _feed_loop(self, proc: subprocess.Popen, q: queue.Queue[bytes | None], stop_ev: threading.Event) -> None:
+        stdin = proc.stdin
+        if stdin is None:
+            return
+        while not stop_ev.is_set():
+            try:
+                chunk = q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if chunk is None or stop_ev.is_set():
+                break
+            try:
+                stdin.write(chunk)
+                stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                break
 
     def _start_pipewire(self) -> bool:
         pos = "[MONO]" if self.channels == 1 else "[FL,FR]"
         desc_q = _quote_pw_val(self.description)
         bus_desc_q = _quote_pw_val(f"{self.description} Bus")
+        # Omit node.passive=true on the internal bus so pw-cat never blocks when
+        # no recording app is attached yet, and discard stderr so pw-loopback
+        # can never stall on an unread pipe buffer.
         cmd = [
             "pw-loopback",
             "-n", "anycam-virtual-mic",
             "--capture-props="
             f"media.class=Audio/Sink/Internal node.name={self.bus_name} "
-            f"node.description={bus_desc_q} audio.position={pos} node.passive=true",
+            f"node.description={bus_desc_q} audio.position={pos}",
             "--playback-props="
             f"media.class=Audio/Source node.name={self.source_name} "
             f"node.nick={desc_q} node.description={desc_q} audio.position={pos}",
@@ -229,7 +273,7 @@ class VirtualMicOutput:
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 preexec_fn=_set_pdeathsig,
             )
         except OSError as exc:
@@ -237,19 +281,70 @@ class VirtualMicOutput:
             return False
 
         if not _wait_for_source_visible(self.source_name, proc, timeout_s=1.2):
-            stderr_msg = ""
+            rc = proc.poll()
             try:
-                _, err = proc.communicate(timeout=0.3)
-                stderr_msg = (err or b"").decode("utf-8", errors="replace").strip()
+                proc.terminate()
+                proc.wait(timeout=0.5)
             except Exception:  # noqa: BLE001
-                try:
-                    proc.terminate()
-                except Exception:  # noqa: BLE001
-                    pass
-            self.error = f"pw-loopback exited unexpectedly{': ' + stderr_msg if stderr_msg else ''}"
+                pass
+            self.error = f"pw-loopback exited unexpectedly (code {rc})"
             return False
 
+        # Feed the hidden internal bus via an out-of-process pw-cat stream instead
+        # of GStreamer's pipewiresink: PipeWire 1.6.x's gstpipewiresink can ABBA-
+        # deadlock on pw_thread_loop_lock ("waiting for pool to become active")
+        # during state changes and stall both AnyCam and the PipeWire daemon.
+        feed_cmd = [
+            "pw-cat",
+            "-p",
+            "--raw",
+            "--format=f32",
+            "--rate=48000",
+            f"--channels={self.channels}",
+            f"--target={self.bus_name}",
+            "--latency=20ms",
+            "-P", f"node.name=anycam-vmic-feed node.description={_quote_pw_val(f'{self.description} Feed')}",
+            "-",
+        ]
+        try:
+            feed_proc = subprocess.Popen(
+                feed_cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                preexec_fn=_set_pdeathsig,
+            )
+        except OSError as exc:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                pass
+            self.error = f"could not launch pw-cat: {exc}"
+            return False
+
+        time.sleep(0.05)
+        if feed_proc.poll() is not None:
+            rc = feed_proc.poll()
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                pass
+            self.error = f"pw-cat exited immediately (code {rc})"
+            return False
+
+        self._feed_q = queue.Queue(maxsize=6)
+        self._feed_stop = threading.Event()
+        self._feed_thread = threading.Thread(
+            target=self._feed_loop,
+            args=(feed_proc, self._feed_q, self._feed_stop),
+            name="anycam-vmic-feed",
+            daemon=True,
+        )
+        self._feed_thread.start()
         self._proc = proc
+        self._feed_proc = feed_proc
         self.backend = "pipewire"
         self._active = True
         self.error = ""
@@ -296,17 +391,34 @@ class VirtualMicOutput:
             if not self.active:
                 return None
             if self.backend == "pipewire":
-                sink = Gst.ElementFactory.make("pipewiresink", name)
+                sink = Gst.ElementFactory.make("appsink", name)
                 if sink is None:
                     return None
-                sink.set_property("target-object", self.bus_name)
                 sink.set_property("sync", False)
                 sink.set_property("async", False)
-                props = Gst.Structure.from_string(
-                    f'props,node.name=anycam-vmic-feed,node.description="{self.description} Feed"'
-                )[0]
-                if props is not None:
-                    sink.set_property("stream-properties", props)
+                sink.set_property("max-buffers", 2)
+                sink.set_property("drop", True)
+                sink.set_property("emit-signals", True)
+                ref = weakref.ref(self)
+
+                def _on_new_sample(app_sink):
+                    sample = app_sink.emit("pull-sample")
+                    if sample is None:
+                        return Gst.FlowReturn.OK
+                    inst = ref()
+                    if inst is None:
+                        return Gst.FlowReturn.OK
+                    buf = sample.get_buffer()
+                    if buf is not None:
+                        ok, info = buf.map(Gst.MapFlags.READ)
+                        if ok:
+                            try:
+                                inst._enqueue_pcm(bytes(info.data))
+                            finally:
+                                buf.unmap(info)
+                    return Gst.FlowReturn.OK
+
+                sink.connect("new-sample", _on_new_sample)
                 return sink
             if self.backend == "pulse":
                 sink = Gst.ElementFactory.make("pulsesink", name)
@@ -323,19 +435,60 @@ class VirtualMicOutput:
         with self._lock:
             if not self._active:
                 return False
-            if self.backend == "pipewire" and self._proc is not None:
-                rc = self._proc.poll()
-                if rc is not None:
-                    self._active = False
-                    self._proc = None
-                    self.error = f"virtual microphone helper exited (code {rc})"
-                    return False
+            if self.backend == "pipewire":
+                if self._proc is not None:
+                    rc = self._proc.poll()
+                    if rc is not None:
+                        self._active = False
+                        self._proc = None
+                        self.error = f"virtual microphone helper exited (code {rc})"
+                        return False
+                if self._feed_proc is not None:
+                    rc = self._feed_proc.poll()
+                    if rc is not None:
+                        self._active = False
+                        self._feed_proc = None
+                        self.error = f"virtual microphone feeder exited (code {rc})"
+                        return False
             return True
 
     def stop(self) -> None:
         """Tear down the virtual microphone node cleanly."""
         with self._lock:
             self._active = False
+            self._feed_stop.set()
+            try:
+                self._feed_q.put_nowait(None)
+            except queue.Full:
+                try:
+                    self._feed_q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._feed_q.put_nowait(None)
+                except queue.Full:
+                    pass
+            feed_proc = self._feed_proc
+            self._feed_proc = None
+            if feed_proc is not None:
+                if feed_proc.stdin is not None:
+                    try:
+                        feed_proc.stdin.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    feed_proc.terminate()
+                    feed_proc.wait(timeout=1.0)
+                except Exception:  # noqa: BLE001
+                    try:
+                        feed_proc.kill()
+                        feed_proc.wait(timeout=0.5)
+                    except Exception:  # noqa: BLE001
+                        pass
+            feed_thread = self._feed_thread
+            self._feed_thread = None
+            if feed_thread is not None and feed_thread is not threading.current_thread():
+                feed_thread.join(timeout=0.5)
             proc = self._proc
             self._proc = None
             if proc is not None:
@@ -348,12 +501,6 @@ class VirtualMicOutput:
                         proc.wait(timeout=0.5)
                     except Exception:  # noqa: BLE001
                         pass
-                finally:
-                    if proc.stderr is not None:
-                        try:
-                            proc.stderr.close()
-                        except Exception:  # noqa: BLE001
-                            pass
             mods = list(self._pulse_modules)
             self._pulse_modules.clear()
             for mod_id in reversed(mods):

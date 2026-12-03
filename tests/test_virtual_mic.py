@@ -200,9 +200,9 @@ def test_virtual_mic_routing_no_desktop_voice_and_master(tmp_path):
 def test_virtual_mic_output_pipewire_live_audio_and_rebuild_continuity(tmp_path):
     if (not audio_helpers.audio_server_socket("pipewire")
             or shutil.which("pw-loopback") is None
-            or Gst.ElementFactory.find("pipewiresink") is None
+            or shutil.which("pw-cat") is None
             or Gst.ElementFactory.find("pulsesrc") is None):
-        pytest.skip("live PipeWire + pw-loopback + pulsesrc unavailable")
+        pytest.skip("live PipeWire + pw-loopback + pw-cat + pulsesrc unavailable")
 
     tone1 = _write_tone(tmp_path / "t1.wav", seconds=2.5, freq=440.0, amplitude=0.6)
     tone2 = _write_tone(tmp_path / "t2.wav", seconds=2.5, freq=880.0, amplitude=0.6)

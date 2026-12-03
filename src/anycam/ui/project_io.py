@@ -473,6 +473,18 @@ class ProjectIOMixin:
                 max(0, w.findData(1 if int(getattr(audio, "virtual_mic_channels", 2) or 2) == 1 else 2))))
         if hasattr(self, "vmic_name_edit"):
             quietly(self.vmic_name_edit, lambda w: w.setText(str(getattr(audio, "virtual_mic_name", "") or "")))
+        if hasattr(self, "virtual_speaker_check"):
+            quietly(self.virtual_speaker_check,
+                    lambda w: w.setChecked(bool(getattr(audio, "virtual_speaker", False))))
+        if hasattr(self, "vspeaker_hear_check"):
+            quietly(self.vspeaker_hear_check,
+                    lambda w: w.setChecked(bool(getattr(audio, "virtual_speaker_hear_locally", True))))
+        if hasattr(self, "vspeaker_out_combo"):
+            quietly(self.vspeaker_out_combo, lambda w: w.setCurrentIndex(
+                max(0, w.findData(str(getattr(audio, "virtual_speaker_output_device", "") or "")))))
+        if hasattr(self, "vspeaker_name_edit"):
+            quietly(self.vspeaker_name_edit,
+                    lambda w: w.setText(str(getattr(audio, "virtual_speaker_name", "") or "")))
         quietly(self.media_loop_check, lambda w: w.setChecked(audio.media_loop))
         quietly(self.media_shuffle_check, lambda w: w.setChecked(audio.media_shuffle))
         self.music_list.clear()

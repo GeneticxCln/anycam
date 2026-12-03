@@ -53,6 +53,8 @@ class EngineReport:
     audio_monitor_error: str = ""
     virtual_mic: str = ""
     virtual_mic_error: str = ""
+    virtual_speaker: str = ""
+    virtual_speaker_error: str = ""
     samples: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
@@ -97,5 +99,7 @@ class EngineReport:
             "audio_monitor_error": self.audio_monitor_error,
             "virtual_mic": self.virtual_mic,
             "virtual_mic_error": self.virtual_mic_error,
+            "virtual_speaker": self.virtual_speaker,
+            "virtual_speaker_error": self.virtual_speaker_error,
             "samples": self.samples,
         }
