@@ -204,7 +204,7 @@ class RecordTapMixin:
         # record_audio_sink streaming thread cannot push a pre-epoch audio sample.
         self.record_path = str(recorder.path)
         if getattr(recorder, "begin_epoch", None) is not None and self.pipeline is not None:
-            recorder.begin_epoch(self.pipeline)
+            recorder.begin_epoch()
         self.recorder = recorder
         if self._recorder_valve is None:
             self._build_recorder_tap()

@@ -276,13 +276,13 @@ class CameraMixin:
             self._camera_retry_ms = min(10000, int(self._camera_retry_ms * 1.5))
             self._rebuild_without_lost_cameras(message)
             return
-        if already_lost and self._camera_watch.isActive():
-            # Avoid resetting the reconnect QTimer every 16 ms if an errored
-            # pool entry is still draining; keep the countdown running!
-            return
         # A camera that fails again after a reconnect must not be reopened in
         # a tight loop; repeated opens are what wedges some UVC devices.
-        self._camera_retry_ms = min(10000, int(self._camera_retry_ms * 1.5))
+        # Avoid bumping backoff or restarting the reconnect QTimer every 16 ms
+        # if all failed cameras are already quarantined and the watch is active.
+        keep_timer = already_lost and self._camera_watch.isActive()
+        if not keep_timer:
+            self._camera_retry_ms = min(10000, int(self._camera_retry_ms * 1.5))
         if self.engine is not None and all(
                 self.scene.layer(layer_id) is not None for layer_id in missing):
             # Swap each lost camera for its card on the running canvas: the
@@ -291,7 +291,8 @@ class CameraMixin:
                 devices = ", ".join(sorted(set(missing.values())))
                 self._status(f"{devices} disconnected · placeholder shown; "
                              f"retrying in {self._camera_retry_ms / 1000:.1f}s")
-                self._camera_watch.start(self._camera_retry_ms)
+                if not keep_timer:
+                    self._camera_watch.start(self._camera_retry_ms)
                 return
         if (self.engine is not None and self._has_screen_layer()
                 and message.startswith("Camera source error:")):
@@ -306,7 +307,8 @@ class CameraMixin:
                 self._status(
                     f"{devices} unavailable · screen preview kept live · "
                     f"retrying in {self._camera_retry_ms / 1000:.1f}s")
-                self._camera_watch.start(self._camera_retry_ms)
+                if not keep_timer:
+                    self._camera_watch.start(self._camera_retry_ms)
                 return
         self._rebuild_without_lost_cameras(message)
 

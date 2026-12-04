@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.11.2 - 2026-12-04
+
+- **Hotfix for v1.11.1 Regressions:**
+  - Fixed `attach_recorder()` calling `recorder.begin_epoch(self.pipeline)` with an extra argument (`TypeError` when starting recording).
+  - Fixed `SourcePool.acquire()` preserving detailed GStreamer bus errors (including local file paths, while still redacting network credentials) when `set_state(PLAYING)` returns `FAILURE`.
+  - Fixed `_handle_pipeline_error()` keeping placeholder status updates intact while avoiding reconnect timer resets when a camera is already quarantined.
+
 ## 1.11.1 - 2026-12-03
 
 - **Camera Crash Recovery & Scene Resilience Overhaul:**

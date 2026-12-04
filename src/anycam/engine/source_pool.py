@@ -467,7 +467,19 @@ class SourcePool:
                 if self._started:
                     res = entry.pipeline.set_state(Gst.State.PLAYING)
                     if res == Gst.StateChangeReturn.FAILURE and not entry.error:
-                        entry.error = f"could not start {spec.kind} capture"
+                        bus = entry.pipeline.get_bus()
+                        msg = (bus.pop_filtered(Gst.MessageType.ERROR)
+                               if bus is not None else None)
+                        if msg is not None:
+                            err, debug = msg.parse_error()
+                            secrets = ((entry.spec.source,)
+                                       if entry.spec.kind == "network" else ())
+                            entry.error = config.redact_text(
+                                f"{err.message} ({debug})", *secrets)
+                            print(f"[capture-error] {entry.channel} {entry.error}",
+                                  file=sys.stderr, flush=True)
+                        else:
+                            entry.error = f"could not start {spec.kind} capture"
             entry.idle_since = 0.0
             entry.retained = False
             entry.refs += 1
