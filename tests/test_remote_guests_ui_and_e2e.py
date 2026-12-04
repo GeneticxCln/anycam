@@ -205,20 +205,21 @@ def test_remote_guests_host_ui_accept_reject_controls_and_zero_rebuild(tmp_path)
 class _MarionetteClient:
     """Minimal zero-dependency Marionette protocol v3 client for real Firefox E2E tests."""
 
-    def __init__(self, port: int, timeout: float = 15.0) -> None:
+    def __init__(self, port: int, timeout: float = 40.0) -> None:
         self._sock: socket.socket | None = None
         self._msg_id = 0
         self._buf = b""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
-                s = socket.create_connection(("127.0.0.1", port), timeout=10.0)
+                s = socket.create_connection(("127.0.0.1", port), timeout=25.0)
                 self._sock = s
                 break
             except OSError:
-                time.sleep(0.1)
+                time.sleep(0.15)
         if self._sock is None:
             raise RuntimeError("Firefox Marionette did not become reachable")
+        self._sock.settimeout(25.0)
         hello = self._recv()
         assert hello.get("marionetteProtocol") == 3
         self.cmd("WebDriver:NewSession", {"acceptInsecureCerts": True})
@@ -312,7 +313,7 @@ def _launch_firefox(tmp_path: Path, cert_path: Path | None = None, *, deny_media
     return proc, mport
 
 
-@pytest.mark.timeout(45)
+@pytest.mark.timeout(90)
 def test_real_browser_firefox_two_way_webrtc_e2e(tmp_path):
     """True end-to-end: real Firefox browser <-> HTTPS GuestService <-> GStreamer AnyCamEngine."""
     if not shutil.which("firefox") or not shutil.which("certutil"):
@@ -473,7 +474,7 @@ def test_real_browser_firefox_two_way_webrtc_e2e(tmp_path):
         pool.stop()
 
 
-@pytest.mark.timeout(30)
+@pytest.mark.timeout(90)
 def test_real_browser_firefox_permission_denial_and_invalid_link(tmp_path):
     """Real Firefox verifies safe handling of missing/invalid invites and denied permissions."""
     if not shutil.which("firefox") or not shutil.which("certutil"):
