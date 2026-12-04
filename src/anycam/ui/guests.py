@@ -219,9 +219,17 @@ class GuestsMixin:
         self.preview.select_layer(layer.id)
         self._mark_dirty()
         if self.engine is not None:
-            attached = self.engine.add_layer(layer)
-            if not attached:
+            if (getattr(self.engine, "audio_mixer", None) is None
+                    and (not getattr(self, "headless", False)
+                         or getattr(self, "recording", False)
+                         or getattr(self, "live", False))):
+                # Camera-only scenes may have started without an audio mixer;
+                # rebuild in live/interactive sessions so the guest's audio joins the mix.
                 self.restart_engine()
+            else:
+                attached = self.engine.add_layer(layer)
+                if not attached:
+                    self.restart_engine()
         return layer
 
     def _remove_guest_layers(self, guest_id: str) -> int:

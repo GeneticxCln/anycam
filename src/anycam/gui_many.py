@@ -1606,9 +1606,9 @@ class ManyCamWindow(AnyCamWindow):
         """
         local = QPointF(button.mapTo(self.preview, position))
         layer = self.preview.layer_at(local)
-        # A full-canvas overlay (particles) is not "a layer under the +";
+        # A full-canvas overlay (particles, millionaire) is not "a layer under the +";
         # forwarding to it hid the slot menu whenever one was active.
-        if layer is not None and layer.kind != "particles":
+        if layer is not None and layer.kind not in ("particles", "millionaire"):
             self._preview_context_menu(layer.id, button.mapToGlobal(position))
             return
         for candidate, box in self._stage_slots:
@@ -1800,8 +1800,16 @@ class ManyCamWindow(AnyCamWindow):
             return
         canvas = self.preview.canvas_rect()
         if canvas.isEmpty() or canvas.width() < 2 or canvas.height() < 2:
-            canvas = QRectF(0, 0, max(1, self.preview.width()),
-                            max(1, self.preview.height()))
+            cw = max(1, int(getattr(self.project.output, "canvas_w", 16) or 16))
+            ch = max(1, int(getattr(self.project.output, "canvas_h", 9) or 9))
+            scaled = QSize(cw, ch).scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            sw, sh = max(1, scaled.width()), max(1, scaled.height())
+            canvas = QRectF(
+                (self.preview.width() - sw) / 2.0,
+                (self.preview.height() - sh) / 2.0,
+                sw,
+                sh,
+            )
         key = (round(canvas.x(), 1), round(canvas.y(), 1),
                round(canvas.width(), 1), round(canvas.height(), 1))
         if not force and key == self._stage_canvas:

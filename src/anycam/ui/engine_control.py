@@ -24,6 +24,41 @@ from .dialogs import CameraGridDialog, OverlayDialog, _slider_row  # noqa: F401
 class EngineMixin:
     """Starting, stopping and pumping the engine; the preview tick."""
 
+    def _ensure_window_music_player(self):
+        """Return a session-persistent MusicPlayer that plays seamlessly across engine rebuilds."""
+        player = getattr(self, "_music_player", None)
+        if player is None:
+            from .. import music
+
+            audio = self.project.audio
+            kcfg = getattr(self.project, "karaoke", None)
+            rep = str(getattr(audio, "media_repeat", "") or "").strip().lower()
+            if rep not in ("all", "one", "off"):
+                rep = "all" if bool(audio.media_loop) else "off"
+            player = music.MusicPlayer(
+                repeat=rep,
+                shuffle=bool(audio.media_shuffle),
+                gain_db=float(audio.media_gain_db),
+                muted=bool(audio.media_muted),
+                local_monitor=bool(getattr(audio, "media_monitor", False)),
+                monitor_device=str(audio.monitor_device or ""),
+                desktop_device=str(audio.desktop_device or ""),
+                karaoke_enabled=bool(getattr(kcfg, "enabled", False)),
+                karaoke_vocal_cut=float(getattr(kcfg, "vocal_cut", 0.85)),
+                karaoke_key_semitones=int(getattr(kcfg, "key_semitones", 0)),
+                karaoke_tempo=float(getattr(kcfg, "tempo", 1.0)),
+            )
+            self._music_player = player
+        return player
+
+    def _stop_window_music_player(self) -> None:
+        player = getattr(self, "_music_player", None)
+        if player is not None:
+            try:
+                player.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
     def start_engine(self) -> None:
         if self.engine is not None:
             return
@@ -116,6 +151,8 @@ class EngineMixin:
                 vcam_output=vcam_output,
                 vmic_output=vmic_output,
                 vspeaker_bus=vspeaker_bus,
+                music_player=self._ensure_window_music_player(),
+                autoplay_music=False,
                 preview=True,
                 # A recording that has an audio track keeps it fed (silence if
                 # the microphone is off) so its muxer never waits on a dead pad.
@@ -179,6 +216,10 @@ class EngineMixin:
                 self._sync_extra_vcams()
             if hasattr(self, "_sync_guest_return_feeds"):
                 self._sync_guest_return_feeds()
+            if hasattr(self, "_push_millionaire_live"):
+                self._push_millionaire_live()
+            if hasattr(self, "_push_karaoke_live"):
+                self._push_karaoke_live()
         except Exception as exc:  # noqa: BLE001
             failed = self.engine if self.engine is not None else candidate
             self.engine = None
@@ -245,10 +286,12 @@ class EngineMixin:
         if hasattr(self, "_update_tray_status"):
             self._update_tray_status()
 
-    def stop_engine(self, *, clear_preview: bool = True) -> None:
+    def stop_engine(self, *, clear_preview: bool = True, rebuilding: bool = False) -> None:
         self.timer.stop()
         if hasattr(self, "_stop_studio_preview"):
             self._stop_studio_preview()
+        if not rebuilding:
+            self._stop_window_music_player()
         if self.engine is not None:
             # Finalising takes up to a few seconds (end-of-stream through the
             # muxers).  It runs on a worker while the window keeps painting;
@@ -265,6 +308,12 @@ class EngineMixin:
         # and also sweep retained cameras once RETAIN_GRACE_S expires.
         if not getattr(self, "_closing", False) and not getattr(self, "_torn_down", False):
             self._schedule_pool_sweeps()
+        if not rebuilding:
+            for bar in getattr(self, "meter_bars", {}).values():
+                bar.setValue(-60)
+            for meter in getattr(self, "dock_meters", {}).values():
+                if hasattr(meter, "set_level"):
+                    meter.set_level(-60.0)
         self.status_chip.setText("STOPPED")
         self.start_button.setText("Start preview")
         if hasattr(self, "_update_tray_status"):
@@ -293,11 +342,9 @@ class EngineMixin:
     def restart_engine(self) -> None:
         was_running = self.engine is not None
         if was_running:
-            # Keep the last frame on screen while the replacement graph is
-            # built.  Clearing it here made every scene/resolution change look
-            # like the preview had disappeared, especially when screen capture
-            # or the vcam took a few seconds to come back.
-            self.stop_engine(clear_preview=False)
+            # Keep the last frame on screen and keep MusicPlayer playing seamlessly
+            # while the replacement graph is built (no song change or restart!).
+            self.stop_engine(clear_preview=False, rebuilding=True)
             self.start_engine()
 
     def toggle_engine(self) -> None:
@@ -352,6 +399,7 @@ class EngineMixin:
             ("auxiliary windows", self._close_auxiliary_windows),
             ("studio preview", lambda: self._stop_studio_preview() if hasattr(self, "_stop_studio_preview") else None),
             ("music bookmark", lambda: self._save_music_bookmark() if hasattr(self, "_save_music_bookmark") else None),
+            ("music player", self._stop_window_music_player),
             ("soundboard preview", lambda: self._shutdown_standalone_sb_player() if hasattr(self, "_shutdown_standalone_sb_player") else None),
             ("engine", lambda: self.stop_engine() if self.engine is not None else None),
             ("recorder", self._finish_recorder),

@@ -166,17 +166,23 @@ class AudioMixin:
             if (getattr(self.project.audio, "mic_echo_cancel", False)
                     and echo_cancel_available()):
                 echo_probe = self._build_echo_probe()
-            dsp = [*mic_dsp_elements(self.project.audio, echo_probe_name=echo_probe),
-                   *voice_elements(self.project.audio)]
+            vc_out: dict = {}
+            mic_dsp = mic_dsp_elements(self.project.audio, echo_probe_name=echo_probe)
+            v_fx = voice_elements(self.project.audio, vc_out=vc_out)
+            dsp = [*mic_dsp, *v_fx]
+            self._voice_changer_rack = vc_out.get("rack")
             if dsp:
                 self._add(*dsp)
                 self._link([src, *dsp, conv])
-                self.report.mic_processing = describe_mic_dsp(self.project.audio)
             else:
                 self._link([src, conv])
-                if mic_dsp_wanted(self.project.audio):
-                    self.report.mic_processing = (
-                        "unavailable: GStreamer webrtcdsp is not installed")
+            if mic_dsp:
+                self.report.mic_processing = describe_mic_dsp(self.project.audio)
+            elif mic_dsp_wanted(self.project.audio):
+                self.report.mic_processing = (
+                    "unavailable: GStreamer webrtcdsp is not installed")
+            else:
+                self.report.mic_processing = ""
             fx = describe_voice_fx(self.project.audio)
             if fx:
                 self.report.mic_processing = ", ".join(
@@ -236,8 +242,10 @@ class AudioMixin:
             return False
         old_dsp = list(getattr(self, "_mic_dsp_elements", ()))
         echo_probe = getattr(self, "_echo_probe_name", "")
-        new_dsp = [*mic_dsp_elements(self.project.audio, echo_probe_name=echo_probe),
-                   *voice_elements(self.project.audio)]
+        vc_out: dict = {}
+        new_mic_dsp = mic_dsp_elements(self.project.audio, echo_probe_name=echo_probe)
+        new_v_fx = voice_elements(self.project.audio, vc_out=vc_out)
+        new_dsp = [*new_mic_dsp, *new_v_fx]
         result = {"ok": False}
 
         def do_swap() -> None:
@@ -260,7 +268,8 @@ class AudioMixin:
                 else:
                     self._link([src, conv])
                 self._mic_dsp_elements = list(new_dsp)
-                if new_dsp:
+                self._voice_changer_rack = vc_out.get("rack")
+                if new_mic_dsp:
                     desc = describe_mic_dsp(self.project.audio)
                 elif mic_dsp_wanted(self.project.audio):
                     desc = "unavailable: GStreamer webrtcdsp is not installed"
@@ -280,6 +289,7 @@ class AudioMixin:
                     if not src_pad.is_linked() and not conv_sink.is_linked():
                         src.link(conv)
                     self._mic_dsp_elements = []
+                    self._voice_changer_rack = None
                 except Exception:  # noqa: BLE001
                     pass
                 result["ok"] = False
@@ -503,18 +513,41 @@ class AudioMixin:
         self._media_index = 0
         self._media_eos = False
         self._media_eos_pad = None
-        player = music.MusicPlayer(
-            repeat=self._effective_media_repeat(),
-            shuffle=bool(audio.media_shuffle),
-            gain_db=float(audio.media_gain_db),
-            muted=bool(audio.media_muted),
-            local_monitor=bool(getattr(audio, "media_monitor", False)),
-            monitor_device=str(audio.monitor_device or ""),
-            desktop_device=self._effective_desktop_device(),
-        )
-        missing = player.set_tracks(wanted, autoplay=False)
-        if missing:
-            self.report.media_error = f"media audio file not found: {missing[0]}"
+        kcfg = getattr(self.project, "karaoke", None)
+        shared = getattr(self, "_shared_music_player", None)
+        if shared is not None:
+            player = shared
+            player.set_repeat(self._effective_media_repeat())
+            player.set_shuffle(bool(audio.media_shuffle))
+            player.set_gain_db(float(audio.media_gain_db))
+            player.set_muted(bool(audio.media_muted))
+            player.set_karaoke(
+                enabled=bool(getattr(kcfg, "enabled", False)),
+                vocal_cut=float(getattr(kcfg, "vocal_cut", 0.85)),
+                key_semitones=int(getattr(kcfg, "key_semitones", 0)),
+                tempo=float(getattr(kcfg, "tempo", 1.0)),
+            )
+            if not player.tracks and wanted:
+                missing = player.set_tracks(wanted, autoplay=False)
+                if missing:
+                    self.report.media_error = f"media audio file not found: {missing[0]}"
+        else:
+            player = music.MusicPlayer(
+                repeat=self._effective_media_repeat(),
+                shuffle=bool(audio.media_shuffle),
+                gain_db=float(audio.media_gain_db),
+                muted=bool(audio.media_muted),
+                local_monitor=bool(getattr(audio, "media_monitor", False)),
+                monitor_device=str(audio.monitor_device or ""),
+                desktop_device=self._effective_desktop_device(),
+                karaoke_enabled=bool(getattr(kcfg, "enabled", False)),
+                karaoke_vocal_cut=float(getattr(kcfg, "vocal_cut", 0.85)),
+                karaoke_key_semitones=int(getattr(kcfg, "key_semitones", 0)),
+                karaoke_tempo=float(getattr(kcfg, "tempo", 1.0)),
+            )
+            missing = player.set_tracks(wanted, autoplay=False)
+            if missing:
+                self.report.media_error = f"media audio file not found: {missing[0]}"
         self.music_player = player
         self._media_items = player.tracks
         self._media_index = max(0, player.index)
@@ -549,15 +582,73 @@ class AudioMixin:
 
     def _start_music_player(self) -> None:
         player = getattr(self, "music_player", None)
-        if player is not None and player.tracks:
+        if player is None:
+            return
+        if getattr(self, "_autoplay_music", True) and player.tracks and player.state != "playing":
             player.play()
-            self._sync_media_report()
-            self._sync_now_playing_widgets()
+        self._sync_media_report()
+        self._sync_now_playing_widgets()
+        self._sync_karaoke_widgets()
 
     def _stop_music_player(self) -> None:
         player = getattr(self, "music_player", None)
-        if player is not None:
+        if player is not None and getattr(self, "_owns_music_player", True):
             player.stop()
+
+    def _sync_karaoke_widgets(self, *, demo_mode: bool | None = None, lyrics_track=None) -> None:
+        """Push live MusicPlayer position and Karaoke settings to every ``karaoke`` layer."""
+        chains = getattr(self, "_layer_chains", {})
+        targets = [
+            getattr(chain, "control", None)
+            for chain in chains.values()
+            if hasattr(getattr(chain, "control", None), "set_karaoke_state")
+        ]
+        if not targets:
+            return
+        kcfg = self.project.karaoke
+        if demo_mode is not None:
+            self._karaoke_demo_mode = bool(demo_mode)
+        demo = bool(getattr(self, "_karaoke_demo_mode", False))
+        player = getattr(self, "music_player", None)
+        if player is not None:
+            pos_s, dur_s = player.position_duration()
+            title, artist, path = player.current_metadata()
+            playing = player.state == "playing"
+        else:
+            pos_s, dur_s, title, artist, path, playing = 0.0, 0.0, "", "", "", False
+        vocal_cut = float(kcfg.vocal_cut) if kcfg.enabled else 0.0
+        key_st = int(kcfg.key_semitones) if kcfg.enabled else 0
+        tempo = float(kcfg.tempo) if kcfg.enabled else 1.0
+        for ctrl in targets:
+            ctrl.set_karaoke_state(
+                pos_s=pos_s,
+                dur_s=dur_s,
+                title=title,
+                artist=artist,
+                path=path,
+                playing=playing,
+                key_semitones=key_st,
+                vocal_cut=vocal_cut,
+                tempo=tempo,
+                offset_s=float(kcfg.lyric_offset_s),
+                theme=str(kcfg.theme or "neon"),
+                lyrics_file=str(kcfg.lyrics_file or ""),
+                demo_mode=demo,
+                lyrics_track=lyrics_track,
+            )
+
+    def update_karaoke_settings(self, *, demo_mode: bool | None = None, lyrics_track=None) -> None:
+        """Apply live Karaoke vocal remover, key, tempo, and lyric state with zero rebuild."""
+        kcfg = self.project.karaoke
+        player = getattr(self, "music_player", None)
+        if player is not None:
+            player.set_karaoke(
+                enabled=bool(kcfg.enabled),
+                vocal_cut=float(kcfg.vocal_cut),
+                key_semitones=int(kcfg.key_semitones),
+                tempo=float(kcfg.tempo),
+            )
+        self._sync_karaoke_widgets(demo_mode=demo_mode, lyrics_track=lyrics_track)
 
     def service_media(self) -> bool:
         """Poll the isolated music player bus for EOS, tags, and track errors."""
@@ -572,6 +663,7 @@ class AudioMixin:
             player.track_changed = False
             self._sync_media_report()
             self._sync_now_playing_widgets()
+        self._sync_karaoke_widgets()
         return changed
 
     # ---------------------------------------------- live zero-rebuild music API
@@ -1118,8 +1210,10 @@ class AudioMixin:
                 props = Gst.Structure.from_string(virtual_mic_properties(vmic_name, channels=vmic_ch))[0]
                 if props is not None:
                     sink.set_property("stream-properties", props)
-                tap = self._vmic_source_tee(raw) or raw
-                if self._audio_branch(tap, "audio_vmic", sink, channels=vmic_ch):
+                tap = self._vmic_source_tee(raw)
+                if tap is None:
+                    report.virtual_mic_error = "voice-only virtual mic requires microphone enabled"
+                elif self._audio_branch(tap, "audio_vmic", sink, channels=vmic_ch):
                     report.virtual_mic = vmic_name
                 else:
                     report.virtual_mic_error = "could not link the virtual microphone"
@@ -1271,3 +1365,30 @@ class AudioMixin:
                 desktop_device=self._effective_desktop_device(),
                 master_monitor_active=bool(self.report.audio_monitor),
             )
+
+    # --------------------------------------------------------- voice changer
+    def update_voice_changer(self) -> bool:
+        """Apply live Voice Changer preset/sliders without rebuilding the canvas.
+
+        When the Voice Changer rack is already active on the mic chain, updates
+        every parameter atomically in place (zero pad blocking, zero dropout).
+        Toggling Off <-> On uses ``reconfigure_mic()`` to insert/remove the rack.
+        """
+        from .. import voice_changer
+
+        if self.pipeline is None or getattr(self, "_stopped", False):
+            return False
+        vc = self.project.audio.voice_changer
+        want_active = voice_changer.voice_changer_active(vc)
+        rack = getattr(self, "_voice_changer_rack", None)
+        if want_active and rack is not None:
+            rack.apply(vc)
+            desc = describe_mic_dsp(self.project.audio)
+            fx = describe_voice_fx(self.project.audio)
+            if fx:
+                desc = ", ".join(part for part in (desc, fx) if part)
+            self.report.mic_processing = desc
+            return True
+        if not want_active and rack is None:
+            return True
+        return self.reconfigure_mic()

@@ -513,9 +513,19 @@ class ProjectIOMixin:
             quietly(self.phone_control_check, lambda w: w.setChecked(out.phone_control))
         if self._phone_service is not None:
             self._phone_service.control_enabled = bool(out.phone_control)
+        if hasattr(self, "_stop_window_music_player"):
+            self._stop_window_music_player()
+            self._music_player = None
+        self._millionaire_game = None
         if hasattr(self, "_sync_dock_audio_controls"):
             self._sync_dock_audio_controls()
         if hasattr(self, "_sync_music_ui"):
             self._sync_music_ui()
         if hasattr(self, "_sync_soundboard_ui"):
             self._sync_soundboard_ui()
+        if hasattr(self, "_sync_voice_changer_ui"):
+            self._sync_voice_changer_ui()
+        if hasattr(self, "_sync_karaoke_ui"):
+            self._sync_karaoke_ui()
+        if hasattr(self, "_sync_millionaire_ui"):
+            self._sync_millionaire_ui()

@@ -1637,7 +1637,8 @@ ANIMATED_KINDS = (
     "text", "ticker", "lower_third", "gif", "drawing", "particles",
     "clock", "timer", "social", "goal", "counter", "now_playing", "qr",
     "alert_banner", "live_badge", "visualizer", "disco_ball", "countdown_banner",
-    "neon_sign", "vinyl_deck", "beat_ring", "vu_meter", "hype_meter",
+    "neon_sign", "vinyl_deck", "beat_ring", "vu_meter", "hype_meter", "karaoke",
+    "millionaire",
 )
 
 
@@ -1732,6 +1733,21 @@ def animated_chain(layer, width: int, height: int, fps: int, *,
     elif kind == "hype_meter":
         generator = widgets.HypeMeterWidget(width, height, wd, layer.color, layer.background)
         size = (width, height)
+        fps = min(int(fps), 24)
+    elif kind == "karaoke":
+        from . import karaoke
+        generator = karaoke.KaraokeWidget(width, height, wd, layer.color, layer.background)
+        size = (width, height)
+        fps = min(int(fps), 30)
+    elif kind == "millionaire":
+        from . import millionaire
+        # Cap longest edge at 1280 so both 16:9 (1280x720) and 9:16 portrait (720x1280)
+        # render crisply at low CPU without overshooting Full-HD portrait dimensions.
+        scale = min(1.0, 1280.0 / float(max(width, height, 1)))
+        mw = max(320, int(round(width * scale)) // 2 * 2)
+        mh = max(180, int(round(height * scale)) // 2 * 2)
+        generator = millionaire.MillionaireWidget(mw, mh, wd, layer.color, layer.background)
+        size = (mw, mh)
         fps = min(int(fps), 24)
     elif kind == "particles":
         from . import particles

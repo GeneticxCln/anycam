@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.14.0 - 2026-12-04
+
+- **Real-Time Studio Voice Changer:**
+  - Added a live microphone Voice Changer (`src/anycam/voice_changer.py`, `src/anycam/ui/voice_panel.py`) combining native C GStreamer plugins (`pitch`, `audioecho`, `freeverb`) with a stateful NumPy DSP pad probe (time-aligned Radio/Megaphone FIR band-pass + overdrive, Robot ring modulator, Chorus/Vocal Doubler, and Alien LFO vibrato), with **0% CPU when Off** and zero-dropout live parameter tuning.
+  - Added **12 built-in voice presets** (Natural, Studio Vocal, Deep Voice, Monster, Chipmunk, Robot, Walkie-Talkie, Megaphone, Cathedral, Cave Echo, Alien, Karaoke Hall), a dedicated **SFX → Voice FX** tab with quick Mic On/Off toggle, synced **Settings → Audio** preset selector, `Alt+Shift+V` hotkey, `anycam ctl voice <preset|off|toggle>`, and `Project.audio.voice_changer` persistence.
+- **Studio Karaoke Mode:**
+  - Added a complete live Karaoke studio (`src/anycam/karaoke.py`, `src/anycam/ui/karaoke_panel.py`): real-time `audiokaraoke` Vocal Remover + `pitch` Key Shift (`-6..+6` semitones) & Tempo (`75%..125%`) wired directly into `MusicPlayer` with song-anchored position/seek tracking, auto-enabled/auto-reverted Karaoke Hall mic FX, `.lrc` / Enhanced word-synced `.lrc` / `.srt` / `.txt` lyric parser (with live file-mtime reload, instrumental break timestamps, and automatic sidecar discovery), **Tap-to-Sync Lyric Editor** (Play/Pause, Restart `0:00`, `Ctrl+Space`, scroll-preserving in-place stamping), and a 30 fps glowing sweep `KaraokeWidget` teleprompter (`Music → Karaoke`, `Alt+Shift+K`, `anycam ctl karaoke`).
+- **"Who Wants to Be a Millionaire" Live TV Game Show:**
+  - Added a broadcast-grade interactive quiz show (`src/anycam/millionaire.py`, `src/anycam/ui/millionaire_panel.py`): 60 built-in tiered questions across 15 prize tiers, a full JSON Custom Question Pack Editor (with auto-commit on row switch & automatic persistence), 3 classic Lifelines (**50:50**, animated **Ask the Audience** poll, **30 s Phone-a-Friend** radial countdown with `"TIME'S UP!"` state), clean quiz audio/celebration cues, and a 24 fps hexagonal `MillionaireWidget` overlay with responsive **16:9 landscape & 9:16 portrait** layouts, click pass-through to cameras below, static-frame caching, **SFX → Quiz Show** Host Control Deck, and `anycam ctl millionaire`.
+- **Full-Project Reliability, Audio Continuity & Polish Audit:**
+  - Fixed **MusicPlayer song-change / restart / re-shuffle bug** across layout, orientation, resolution, and engine rebuilds by keeping a session-owned `MusicPlayer` alive across `restart_engine()` and respecting `autoplay_music=False`; fixed Shuffle `start_index` & `add_tracks()` history preservation, seek-bar groove clicks, Repeat-One preservation, and `http://`/`https://` stream URL validation.
+  - Fixed Soundboard & Remote Guest audio on camera-only scenes (`_project_needs_audio()` + standalone local audio fallback while still firing on-canvas visual reactions), made custom Soundboard clip decode asynchronous (zero GUI freeze), fixed Reaction overlay alpha-race & portrait sizing, fixed Karaoke narrow-box crop crash & layer-add sync order, fixed KDE SVG window icon warnings, matched Studio Preview to portrait/landscape aspect ratios, and added full regression tests.
+
 ## 1.13.0 - 2026-12-04
 
 - **Studio Soundboard with Synchronized On-Canvas Animation Reactions:**

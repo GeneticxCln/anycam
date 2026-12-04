@@ -139,11 +139,26 @@ class AudioPanelMixin:
             self.eq_combo.addItem(label, key)
         self.eq_combo.setCurrentIndex(max(0, self.eq_combo.findData(self.project.audio.mic_eq)))
         self.eq_combo.currentIndexChanged.connect(self._voice_fx_changed)
+
+        from .. import voice_changer
+
+        self.vc_settings_combo = QComboBox()
+        for preset in voice_changer.VOICE_PRESETS:
+            self.vc_settings_combo.addItem(f"{preset.icon} {preset.name}", preset.key)
+        self.vc_settings_combo.addItem("🎛️ Custom", "custom")
+        vc_cfg = self.project.audio.voice_changer
+        vc_key = vc_cfg.preset if voice_changer.voice_changer_active(vc_cfg) else "off"
+        self.vc_settings_combo.setCurrentIndex(max(0, self.vc_settings_combo.findData(vc_key)))
+        self.vc_settings_combo.setToolTip("Live microphone Voice Changer preset (also in the SFX → Voice FX tab)")
+        self.vc_settings_combo.currentIndexChanged.connect(self._vc_settings_combo_changed)
+
         row = len(self.METER_INPUTS)
         grid.addWidget(QLabel("Gate / compressor"), row, 0)
         grid.addWidget(self.dynamics_combo, row, 1)
         grid.addWidget(QLabel("Equaliser"), row + 1, 0)
         grid.addWidget(self.eq_combo, row + 1, 1)
+        grid.addWidget(QLabel("Voice changer"), row + 2, 0)
+        grid.addWidget(self.vc_settings_combo, row + 2, 1)
         return box
 
     def _sync_group(self) -> QGroupBox:
@@ -322,8 +337,14 @@ class AudioPanelMixin:
             self.restart_engine()
 
     def _vmic_device_changed(self, *_args) -> None:
-        self.project.audio.virtual_mic_channels = 1 if int(self.vmic_channels_combo.currentData() or 2) == 1 else 2
-        self.project.audio.virtual_mic_name = self.vmic_name_edit.text().strip()[:48]
+        new_ch = 1 if int(self.vmic_channels_combo.currentData() or 2) == 1 else 2
+        new_name = self.vmic_name_edit.text().strip()[:48]
+        cur_ch = 1 if int(getattr(self.project.audio, "virtual_mic_channels", 2) or 2) == 1 else 2
+        cur_name = str(getattr(self.project.audio, "virtual_mic_name", "") or "").strip()[:48]
+        if new_ch == cur_ch and new_name == cur_name:
+            return
+        self.project.audio.virtual_mic_channels = new_ch
+        self.project.audio.virtual_mic_name = new_name
         self._mark_dirty()
         if hasattr(self, "_apply_virtual_mic_settings"):
             self._apply_virtual_mic_settings(device_changed=True)
@@ -338,9 +359,17 @@ class AudioPanelMixin:
             self._mark_dirty()
 
     def _vspeaker_settings_changed(self, *_args) -> None:
-        self.project.audio.virtual_speaker_hear_locally = self.vspeaker_hear_check.isChecked()
-        self.project.audio.virtual_speaker_output_device = str(self.vspeaker_out_combo.currentData() or "")
-        self.project.audio.virtual_speaker_name = self.vspeaker_name_edit.text().strip()[:48]
+        new_hear = bool(self.vspeaker_hear_check.isChecked())
+        new_out = str(self.vspeaker_out_combo.currentData() or "")
+        new_name = self.vspeaker_name_edit.text().strip()[:48]
+        cur_hear = bool(getattr(self.project.audio, "virtual_speaker_hear_locally", True))
+        cur_out = str(getattr(self.project.audio, "virtual_speaker_output_device", "") or "")
+        cur_name = str(getattr(self.project.audio, "virtual_speaker_name", "") or "").strip()[:48]
+        if new_hear == cur_hear and new_out == cur_out and new_name == cur_name:
+            return
+        self.project.audio.virtual_speaker_hear_locally = new_hear
+        self.project.audio.virtual_speaker_output_device = new_out
+        self.project.audio.virtual_speaker_name = new_name
         self._mark_dirty()
         if self.project.audio.virtual_speaker and self.engine is not None:
             if hasattr(self, "_start_vspeaker_bus"):
@@ -448,6 +477,8 @@ class AudioPanelMixin:
             self._poll_music_ui()
         if hasattr(self, "_poll_video_ui"):
             self._poll_video_ui()
+        if hasattr(self, "_poll_millionaire_ui"):
+            self._poll_millionaire_ui()
 
     def _refresh_mics(self) -> None:
         current = self.mic_combo.currentData() or self.project.audio.mic_device
@@ -503,6 +534,8 @@ class AudioPanelMixin:
         self._mark_dirty()
         if self.engine is not None:
             self.restart_engine()
+        if hasattr(self, "_sync_voice_changer_ui"):
+            self._sync_voice_changer_ui()
         self._status("Microphone enabled" if enabled else "Microphone disabled")
 
     def _mic_changed(self, _index: int) -> None:

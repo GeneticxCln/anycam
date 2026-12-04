@@ -232,7 +232,8 @@ WIDGET_KINDS: tuple[str, ...] = tuple(w.kind for w in WIDGET_CATALOG)
 NATIVE_WIDGET_KINDS: tuple[str, ...] = (
     "social", "goal", "counter", "now_playing", "qr",
     "alert_banner", "live_badge", "visualizer", "disco_ball", "countdown_banner",
-    "neon_sign", "vinyl_deck", "beat_ring", "vu_meter", "hype_meter",
+    "neon_sign", "vinyl_deck", "beat_ring", "vu_meter", "hype_meter", "karaoke",
+    "millionaire",
 )
 
 AUDIO_REACTIVE_SOURCES: dict[str, str] = {

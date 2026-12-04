@@ -366,3 +366,71 @@ def test_soundboard_ui_panel_and_ctl_dispatch(monkeypatch):
         win.close()
         # Allow any single-shot flash timers to expire cleanly
         time.sleep(0.01)
+
+
+def test_camera_only_scene_enables_soundboard_audio_and_fallback(monkeypatch):
+    """P0-2 regression: Soundboard pads fire BOTH audio and reaction even if engine ran without audio."""
+    from PySide6.QtWidgets import QApplication
+    from anycam.gui_many import ManyCamWindow
+    from anycam.model import Layer
+
+    _app = QApplication.instance() or QApplication([])
+    proj = Project()
+    win = ManyCamWindow(project=proj)
+    win.scene.add_layer(Layer("cam1", "test", "Test"))
+    try:
+        # _project_needs_audio is True when soundboard local_monitor or a guest layer exists
+        proj.soundboard.local_monitor = True
+        assert win._project_needs_audio() is True
+        proj.soundboard.local_monitor = False
+        win.scene.add_layer(Layer("g1", "guest", "Guest", source="guest-1"))
+        assert win._project_needs_audio() is True
+
+        # Even if an engine somehow started with soundboard_player=None, pad click plays standalone audio + reaction
+        class _VideoOnlyEngine:
+            _stopped = False
+            soundboard_player = None
+
+            def __init__(self):
+                self.reactions: list[str] = []
+
+            def trigger_reaction_pad(self, pad):
+                self.reactions.append(pad.id)
+                return True
+
+        fake_eng = _VideoOnlyEngine()
+        win.engine = fake_eng
+        audio_fired: list[str] = []
+        monkeypatch.setattr(
+            soundboard.SoundboardPlayer,
+            "trigger_pad",
+            lambda self, pad: (audio_fired.append(pad.id) or True),
+        )
+        assert win.trigger_soundboard_pad("sb_airhorn") is True
+        assert fake_eng.reactions == ["sb_airhorn"]
+        assert audio_fired == ["sb_airhorn"]
+    finally:
+        win.engine = None
+        win.shutdown()
+        win.close()
+
+
+def test_reaction_portrait_sizing_and_two_emoji_split():
+    """P1-6 & P2-2 regression: portrait reaction canvas caps longest edge and splits 2-emoji pairs."""
+    # Portrait 1080x1920 caps longest edge at 800 -> 450x800 instead of 800x1422
+    ctrl = reactions.ReactionController(1080, 1920)
+    w, h = ctrl.width, ctrl.height
+    assert max(w, h) <= 800
+    assert (w, h) == (450, 800)
+
+    # Multi-emoji pair without spaces splits into 2 distinct icons
+    parts = reactions._split_emojis("😂🤣")
+    assert len(parts) == 2
+    assert parts == ["😂", "🤣"]
+
+    # Portrait callout badge renders cleanly with non-empty alpha
+    ctrl.trigger(kind="callout-badge", callout_text="UNBELIEVABLE PLOT TWIST!", emoji_text="🔥", duration=2.0, now=0.0)
+    rgba, active = ctrl.render_frame(0.5)
+    assert active is True
+    assert rgba.shape == (h, w, 4)
+    assert int(rgba[:, :, 3].max()) > 200

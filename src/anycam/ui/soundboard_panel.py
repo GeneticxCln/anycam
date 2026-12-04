@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -244,12 +245,19 @@ class SoundboardPadDialog(QDialog):
 
     def _sync_visibility(self) -> None:
         sk = str(self.sound_kind_combo.currentData() or "builtin")
-        self.builtin_combo.setVisible(sk == "builtin")
-        self._file_row_widget.setVisible(sk == "file")
+        if hasattr(self._form, "setRowVisible"):
+            self._form.setRowVisible(self.builtin_combo, sk == "builtin")
+            self._form.setRowVisible(self._file_row_widget, sk == "file")
+        else:
+            self.builtin_combo.setVisible(sk == "builtin")
+            self._file_row_widget.setVisible(sk == "file")
         self.vol_slider.setEnabled(sk != "none")
 
         rk = str(self.rx_kind_combo.currentData() or "none")
-        self.rx_preset_combo.setVisible(rk == "preset")
+        if hasattr(self._form, "setRowVisible"):
+            self._form.setRowVisible(self.rx_preset_combo, rk == "preset")
+        else:
+            self.rx_preset_combo.setVisible(rk == "preset")
         has_rx = rk != "none"
         self.rx_emoji_edit.setEnabled(has_rx)
         self.rx_text_edit.setEnabled(has_rx)
@@ -287,6 +295,22 @@ class SoundboardPanelMixin:
     """Stream Deck-style Studio Soundboard & Animation Reactions inspector tab."""
 
     def _soundboard_tab(self) -> QWidget:
+        wrapper = QWidget()
+        wrap_lay = QVBoxLayout(wrapper)
+        wrap_lay.setContentsMargins(0, 0, 0, 0)
+        wrap_lay.setSpacing(0)
+
+        self.sfx_subtabs = QTabWidget()
+        self.sfx_subtabs.setDocumentMode(True)
+        self.sfx_subtabs.addTab(self._soundboard_pads_page(), "Soundboard")
+        if hasattr(self, "_voice_changer_page"):
+            self.sfx_subtabs.addTab(self._voice_changer_page(), "Voice FX")
+        if hasattr(self, "_millionaire_page"):
+            self.sfx_subtabs.addTab(self._millionaire_page(), "Quiz Show")
+        wrap_lay.addWidget(self.sfx_subtabs, 1)
+        return wrapper
+
+    def _soundboard_pads_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -447,6 +471,8 @@ class SoundboardPanelMixin:
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        for r in range(grid.rowCount()):
+            grid.setRowStretch(r, 0)
         self._sb_pad_buttons.clear()
 
         all_pads = self.project.soundboard.pads
@@ -551,10 +577,20 @@ class SoundboardPanelMixin:
         self._flash_pad_button(pad)
         eng = getattr(self, "engine", None)
         if eng is not None and not getattr(eng, "_stopped", False):
-            audio_ok, rx_ok = eng.trigger_soundboard_pad(pad)
+            sb_player = getattr(eng, "soundboard_player", None)
+            if sb_player is not None:
+                audio_ok, rx_ok = eng.trigger_soundboard_pad(pad)
+                active_player = sb_player
+            else:
+                # Engine running without an audio mixer (e.g., camera-only scene):
+                # fire on-canvas visual reaction on the engine and play audio locally.
+                rx_ok = False
+                if self.project.soundboard.reactions_enabled and hasattr(eng, "trigger_reaction_pad"):
+                    rx_ok = bool(eng.trigger_reaction_pad(pad))
+                active_player = self._ensure_standalone_sb_player()
+                audio_ok = bool(active_player.trigger_pad(pad))
             if hasattr(self, "sb_status_label"):
-                player = getattr(eng, "soundboard_player", None)
-                err = getattr(player, "last_error", "") if player is not None else ""
+                err = getattr(active_player, "last_error", "") or getattr(active_player, "monitor_error", "")
                 if err:
                     self.sb_status_label.setText(f"⚠ {err}")
                 else:
@@ -571,8 +607,9 @@ class SoundboardPanelMixin:
         player = self._ensure_standalone_sb_player()
         audio_ok = player.trigger_pad(pad)
         if hasattr(self, "sb_status_label"):
-            if player.last_error:
-                self.sb_status_label.setText(f"⚠ {player.last_error}")
+            err = player.last_error or player.monitor_error
+            if err:
+                self.sb_status_label.setText(f"⚠ {err}")
             else:
                 self.sb_status_label.setText(
                     f"{pad.icon} {pad.name} (local preview — start preview for visual reactions)"
@@ -679,10 +716,17 @@ class SoundboardPanelMixin:
 
     def _sb_move_pad(self, pad_id: str, delta: int) -> None:
         pads = self.project.soundboard.pads
-        idx = next((i for i, p in enumerate(pads) if p.id == pad_id), -1)
-        target = idx + delta
-        if idx < 0 or not (0 <= target < len(pads)):
+        cat = getattr(self, "_sb_category", "All")
+        visible_indices = [
+            i for i, p in enumerate(pads)
+            if cat == "All" or p.category == cat
+        ]
+        vis_pos = next((v for v, orig_i in enumerate(visible_indices) if pads[orig_i].id == pad_id), -1)
+        target_vis = vis_pos + delta
+        if vis_pos < 0 or not (0 <= target_vis < len(visible_indices)):
             return
+        idx = visible_indices[vis_pos]
+        target = visible_indices[target_vis]
         pads[idx], pads[target] = pads[target], pads[idx]
         self._rebuild_soundboard_grid()
         self._mark_dirty()

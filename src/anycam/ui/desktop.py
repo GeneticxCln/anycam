@@ -275,6 +275,9 @@ class DesktopMixin:
         for index in range(1, 13):
             actions[f"soundboard-{index}"] = lambda i=index - 1: self.trigger_soundboard_index(i)
         actions["soundboard-stop"] = self.stop_soundboard
+        actions["voice-toggle"] = self.toggle_voice_changer
+        actions["voice-off"] = lambda: self.set_voice_preset("off")
+        actions["karaoke-toggle"] = self.toggle_karaoke_mode
         return actions
 
     def _shortcut_undo(self) -> None:

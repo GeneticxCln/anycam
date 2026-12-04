@@ -430,12 +430,14 @@ class PlaylistMixin:
     def _music_options_changed(self, *_args) -> None:
         loop_on = self.media_loop_check.isChecked()
         shuffle_on = self.media_shuffle_check.isChecked()
+        loop_changed = loop_on != bool(self.project.audio.media_loop)
         self.project.audio.media_loop = loop_on
-        self.project.audio.media_repeat = "all" if loop_on else "off"
+        if loop_changed:
+            self.project.audio.media_repeat = "all" if loop_on else "off"
         self.project.audio.media_shuffle = shuffle_on
         self._mark_dirty()
         if self.engine is not None:
-            if hasattr(self.engine, "music_set_repeat"):
+            if loop_changed and hasattr(self.engine, "music_set_repeat"):
                 self.engine.music_set_repeat(self.project.audio.media_repeat)
             if hasattr(self.engine, "music_set_shuffle"):
                 self.engine.music_set_shuffle(shuffle_on)

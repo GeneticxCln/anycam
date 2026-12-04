@@ -521,6 +521,45 @@ class Scene:
 
 
 @dataclass
+class VoiceChangerConfig:
+    """Real-time microphone Voice Changer settings (reusable for Karaoke vocals)."""
+
+    enabled: bool = False
+    preset: str = "off"
+    pitch_semitones: float = 0.0     # -12.0 .. +12.0
+    robot_depth: float = 0.0         # 0.0 .. 1.0
+    robot_hz: float = 65.0           # 20.0 .. 180.0
+    chorus_depth: float = 0.0        # 0.0 .. 1.0
+    radio_amount: float = 0.0        # 0.0 .. 1.0
+    alien_lfo: float = 0.0           # 0.0 .. 1.0
+    echo_intensity: float = 0.0      # 0.0 .. 0.95
+    echo_delay_ms: int = 180         # 20 .. 600
+    echo_feedback: float = 0.25      # 0.0 .. 0.78
+    reverb_level: float = 0.0        # 0.0 .. 1.0
+    reverb_room: float = 0.55        # 0.1 .. 0.98
+    mix: float = 1.0                 # 0.0 .. 1.0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "VoiceChangerConfig":
+        cfg = _coerce_fields(cls, data)
+        cfg.enabled = bool(cfg.enabled)
+        cfg.preset = (cfg.preset or "off").strip().lower()[:32] or "off"
+        cfg.pitch_semitones = geometry.clamp(cfg.pitch_semitones, -12.0, 12.0)
+        cfg.robot_depth = geometry.clamp(cfg.robot_depth, 0.0, 1.0)
+        cfg.robot_hz = geometry.clamp(cfg.robot_hz, 20.0, 180.0)
+        cfg.chorus_depth = geometry.clamp(cfg.chorus_depth, 0.0, 1.0)
+        cfg.radio_amount = geometry.clamp(cfg.radio_amount, 0.0, 1.0)
+        cfg.alien_lfo = geometry.clamp(cfg.alien_lfo, 0.0, 1.0)
+        cfg.echo_intensity = geometry.clamp(cfg.echo_intensity, 0.0, 0.95)
+        cfg.echo_delay_ms = max(20, min(600, int(cfg.echo_delay_ms)))
+        cfg.echo_feedback = geometry.clamp(cfg.echo_feedback, 0.0, 0.78)
+        cfg.reverb_level = geometry.clamp(cfg.reverb_level, 0.0, 1.0)
+        cfg.reverb_room = geometry.clamp(cfg.reverb_room, 0.1, 0.98)
+        cfg.mix = geometry.clamp(cfg.mix, 0.0, 1.0)
+        return cfg
+
+
+@dataclass
 class AudioConfig:
     mic_device: str = ""
     mic_gain_db: float = 0.0
@@ -569,10 +608,15 @@ class AudioConfig:
     desktop_device: str = ""
     desktop_gain_db: float = 0.0
     desktop_muted: bool = False
+    # Real-time microphone Voice Changer (pitch, robot, chorus, radio, echo, reverb).
+    voice_changer: VoiceChangerConfig = field(default_factory=VoiceChangerConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "AudioConfig":
-        audio = _coerce_fields(cls, data, skip=("media_playlist",))
+        audio = _coerce_fields(cls, data, skip=("media_playlist", "voice_changer"))
+        audio.voice_changer = VoiceChangerConfig.from_dict(
+            data.get("voice_changer") if isinstance(data, dict) else None
+        )
         raw = data.get("media_playlist") if isinstance(data, dict) else None
         audio.media_playlist = [item for item in raw if isinstance(item, str) and item] \
             if isinstance(raw, list) else []
@@ -1104,6 +1148,56 @@ class SoundboardConfig:
 
 
 @dataclass
+class KaraokeConfig:
+    """Studio Karaoke Mode settings (vocal remover, key/tempo, synced lyrics)."""
+
+    enabled: bool = False
+    vocal_cut: float = 0.85          # 0.0 .. 1.0 (audiokaraoke level)
+    key_semitones: int = 0           # -6 .. +6
+    tempo: float = 1.0               # 0.75 .. 1.25
+    lyric_offset_s: float = 0.0      # -5.0 .. +5.0
+    theme: str = "neon"              # neon | gold | ktv | glass
+    lyrics_file: str = ""            # optional explicit .lrc/.srt/.txt path
+    auto_vocal_fx: bool = True       # engage Karaoke Hall mic FX when Karaoke turns on
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "KaraokeConfig":
+        cfg = _coerce_fields(cls, data)
+        cfg.enabled = bool(cfg.enabled)
+        cfg.vocal_cut = geometry.clamp(cfg.vocal_cut, 0.0, 1.0)
+        cfg.key_semitones = max(-6, min(6, int(cfg.key_semitones)))
+        cfg.tempo = geometry.clamp(cfg.tempo, 0.75, 1.25)
+        cfg.lyric_offset_s = geometry.clamp(cfg.lyric_offset_s, -5.0, 5.0)
+        th = (cfg.theme or "neon").strip().lower()
+        cfg.theme = th if th in ("neon", "gold", "ktv", "glass") else "neon"
+        cfg.lyrics_file = (cfg.lyrics_file or "").strip()
+        cfg.auto_vocal_fx = bool(cfg.auto_vocal_fx)
+        return cfg
+
+
+@dataclass
+class MillionaireConfig:
+    """'Who Wants to Be a Millionaire' live TV game show settings."""
+
+    currency: str = "$"              # $ | € | £ | pts
+    sound_fx: bool = True            # play synchronized soundboard + reaction cues
+    show_ladder: bool = True         # show 15-tier money ladder on canvas
+    hide_spoiler: bool = False       # hide correct answer hint in host deck (solo play)
+    custom_pack_path: str = ""       # optional JSON custom question pack path
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "MillionaireConfig":
+        cfg = _coerce_fields(cls, data)
+        cur = (cfg.currency or "$").strip()
+        cfg.currency = cur if cur in ("$", "€", "£", "pts") else "$"
+        cfg.sound_fx = bool(cfg.sound_fx)
+        cfg.show_ladder = bool(cfg.show_ladder)
+        cfg.hide_spoiler = bool(cfg.hide_spoiler)
+        cfg.custom_pack_path = (cfg.custom_pack_path or "").strip()
+        return cfg
+
+
+@dataclass
 class Project:
     name: str = "AnyCam project"
     output: OutputConfig = field(default_factory=OutputConfig)
@@ -1112,6 +1206,8 @@ class Project:
     motion: MotionConfig = field(default_factory=MotionConfig)
     guests: GuestConfig = field(default_factory=GuestConfig)
     soundboard: SoundboardConfig = field(default_factory=SoundboardConfig)
+    karaoke: KaraokeConfig = field(default_factory=KaraokeConfig)
+    millionaire: MillionaireConfig = field(default_factory=MillionaireConfig)
     scenes: list[Scene] = field(default_factory=list)
     active_scene: str = ""
     # What loading had to drop or repair; never written back to the file.
@@ -1137,6 +1233,8 @@ class Project:
             "motion": asdict(self.motion),
             "guests": asdict(self.guests),
             "soundboard": self.soundboard.to_dict(),
+            "karaoke": asdict(self.karaoke),
+            "millionaire": asdict(self.millionaire),
             "scenes": [s.to_dict() for s in self.scenes],
             "active_scene": self.active_scene,
         }
@@ -1176,6 +1274,8 @@ class Project:
             motion=MotionConfig.from_dict(data.get("motion")),
             guests=GuestConfig.from_dict(data.get("guests")),
             soundboard=SoundboardConfig.from_dict(data.get("soundboard")),
+            karaoke=KaraokeConfig.from_dict(data.get("karaoke")),
+            millionaire=MillionaireConfig.from_dict(data.get("millionaire")),
             scenes=scenes,
             active_scene=active_scene,
         )

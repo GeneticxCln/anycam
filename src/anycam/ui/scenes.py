@@ -173,6 +173,11 @@ class SceneMixin:
                     eng.stop()
             except Exception:  # noqa: BLE001
                 pass
+        preview_widget = getattr(self, "studio_preview", None)
+        if preview_widget is not None:
+            preview_widget.image = None
+            preview_widget._image_owner = None
+            preview_widget.update()
 
     def _on_studio_frame(self, sample) -> None:
         buf = sample.get_buffer()
@@ -220,8 +225,15 @@ class SceneMixin:
         if self.engine is None or getattr(self, "_closing", False):
             self._stop_studio_preview()
             return
+        out = self.project.output
+        cw, ch = max(1, int(out.canvas_w)), max(1, int(out.canvas_h))
+        scale = min(1.0, 640.0 / float(max(cw, ch)))
+        sw = max(160, int(round(cw * scale)) // 2 * 2)
+        sh = max(160, int(round(ch * scale)) // 2 * 2)
+        preview_widget.canvas_size = (sw, sh)
         current = getattr(self, "_studio_engine", None)
-        if current is not None and getattr(current, "scene", None) is staged:
+        if (current is not None and getattr(current, "scene", None) is staged
+                and (getattr(current, "canvas_w", 0), getattr(current, "canvas_h", 0)) == (sw, sh)):
             return
         self._stop_studio_preview()
         try:
@@ -234,11 +246,12 @@ class SceneMixin:
                 audio=False,
                 vcam=False,
                 canvas="cpu",
-                canvas_w=640,
-                canvas_h=360,
-                fps=min(24, int(self.project.output.fps)),
-                preview_target=(640, 360),
+                canvas_w=sw,
+                canvas_h=sh,
+                fps=min(24, int(out.fps)),
+                preview_target=(sw, sh),
                 pool=getattr(self, "_source_pool", None),
+                skip_layers=set(getattr(self, "_lost_cameras", {}).keys()),
                 on_frame=self._on_studio_frame,
             )
             studio_eng.start()
@@ -462,7 +475,10 @@ class SceneMixin:
                    if layer.visible and layer.kind in GRID_KINDS]
         before = self._layout_snapshot()
         arranged = arrange(self.scene, preset)
+        layout_changed = self.scene.layout != preset.key
         self.scene.layout = preset.key
+        if layout_changed:
+            self._mark_dirty()
         # Switch canvas orientation automatically when entering/leaving vertical TikTok layouts.
         out = self.project.output
         cur_w, cur_h = int(out.canvas_w), int(out.canvas_h)

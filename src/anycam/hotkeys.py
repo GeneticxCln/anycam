@@ -39,7 +39,10 @@ ACTIONS: tuple[tuple[str, str, str], ...] = (
     + tuple((f"scene-{n}", f"Switch to scene {n}", f"Ctrl+{n}") for n in range(1, 10))
     + tuple((f"soundboard-{n}", f"Soundboard pad {n}", f"Alt+Shift+{n}" if n <= 9 else "")
             for n in range(1, 13))
-    + (("soundboard-stop", "Stop all soundboard pads & reactions", "Alt+Shift+0"),)
+    + (("soundboard-stop", "Stop all soundboard pads & reactions", "Alt+Shift+0"),
+       ("voice-toggle", "Toggle Voice Changer on or off", "Alt+Shift+V"),
+       ("voice-off", "Reset Voice Changer to Natural", ""),
+       ("karaoke-toggle", "Toggle Studio Karaoke Mode", "Alt+Shift+K"))
 )
 DEFAULTS: dict[str, str] = {action: key for action, _label, key in ACTIONS}
 LABELS: dict[str, str] = {action: label for action, label, _key in ACTIONS}

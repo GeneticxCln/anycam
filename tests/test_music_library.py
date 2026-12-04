@@ -204,8 +204,8 @@ def test_gui_reworked_music_tab_library_playlists_and_resume(qapp, tmp_path):
     win.headless = True
     win._persist = False
     try:
-        assert win.music_subtabs.count() == 3
-        assert [win.music_subtabs.tabText(i) for i in range(3)] == ["Queue", "Library", "Playlists"]
+        assert win.music_subtabs.count() == 4
+        assert [win.music_subtabs.tabText(i) for i in range(4)] == ["Queue", "Library", "Playlists", "Karaoke"]
 
         # Import folder recursively into Library
         res = win._import_into_library_bg([str(folder)])

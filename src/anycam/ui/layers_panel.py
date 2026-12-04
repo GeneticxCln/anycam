@@ -302,6 +302,10 @@ class LayersMixin:
             self.preview.set_scene(self.scene)
             self._sync_transform_fields()
             self._sync_effects_controls()
+        if hasattr(self, "_sync_karaoke_ui"):
+            self._sync_karaoke_ui()
+        if hasattr(self, "_sync_millionaire_ui"):
+            self._sync_millionaire_ui()
 
     def _layer_list_menu(self, position) -> None:
         item = self.layer_list.itemAt(position)

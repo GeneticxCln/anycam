@@ -60,13 +60,16 @@ _SYSTEM_EMOJI_FONTS: tuple[str, ...] = (
 
 
 def internal_size(width: int, height: int) -> tuple[int, int]:
-    """Keep reaction canvas crisp while bounding render cost (~2-4 ms/frame)."""
+    """Keep reaction canvas crisp while bounding longest edge (~2-4 ms/frame)."""
     w = max(64, int(width))
     h = max(64, int(height))
-    if w <= MAX_INTERNAL_WIDTH:
+    longest = max(w, h)
+    if longest <= MAX_INTERNAL_WIDTH:
         return (w // 2 * 2, h // 2 * 2)
-    scaled_h = max(64, int(round(MAX_INTERNAL_WIDTH * h / w)))
-    return (MAX_INTERNAL_WIDTH // 2 * 2, scaled_h // 2 * 2)
+    scale = MAX_INTERNAL_WIDTH / float(longest)
+    sw = max(64, int(round(w * scale))) // 2 * 2
+    sh = max(64, int(round(h * scale))) // 2 * 2
+    return (sw, sh)
 
 
 def _emoji_code(text: str) -> str:
@@ -79,10 +82,9 @@ def _split_emojis(raw: str) -> list[str]:
     if not text:
         return []
     tokens = [tok.strip() for tok in text.replace(",", " ").split() if tok.strip()]
-    if len(tokens) == 1 and len(tokens[0]) > 2:
-        # Handle contiguous emojis like "😂🤣"
+    if len(tokens) == 1:
         chars = [ch for ch in tokens[0] if ord(ch) not in (0xFE0F, 0xFE0E, 0x200D)]
-        if chars:
+        if len(chars) >= 2 and all(ord(ch) > 127 for ch in chars):
             return chars[:4]
     return tokens[:4]
 
@@ -328,18 +330,27 @@ class CalloutBadgeReaction:
     def _render_card(self, text: str, emoji_char: str) -> Image.Image:
         label = (text or "").strip()[:40]
         r, g, b, _a = self._rgba
-        font_px = max(18, int(round(self.height * 0.068)))
+        short_side = min(self.width, self.height)
+        font_px = max(16, int(round(short_side * 0.068)))
         font = overlay._load_font(font_px)
-        icon_px = max(28, int(round(font_px * 1.35)))
+        icon_px = max(24, int(round(font_px * 1.35)))
         icon = load_emoji_sprite(emoji_char, icon_px, (r, g, b)) if emoji_char else None
 
         probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
         tw, th = 0, font_px
         bbox = (0, 0, 0, font_px)
+        max_card_w = int(self.width * 0.86)
         if label:
             bbox = probe.textbbox((0, 0), label, font=font)
             tw = max(1, bbox[2] - bbox[0])
             th = max(1, bbox[3] - bbox[1])
+            avail_text_w = max(40, max_card_w - (icon_px if icon is not None else 0) - font_px * 2)
+            if tw > avail_text_w:
+                font_px = max(12, int(round(font_px * (avail_text_w / float(tw)))))
+                font = overlay._load_font(font_px)
+                bbox = probe.textbbox((0, 0), label, font=font)
+                tw = max(1, bbox[2] - bbox[0])
+                th = max(1, bbox[3] - bbox[1])
 
         pad_x = max(18, int(round(font_px * 0.72)))
         pad_y = max(12, int(round(font_px * 0.42)))
@@ -694,9 +705,11 @@ class ReactionOverlaySource:
         self._pad_ref: weakref.ReferenceType | None = None
         self._stop = threading.Event()
         self._start_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._empty_bytes = self.controller._empty_rgba.tobytes()
         self._idle_since: float | None = None
+        self._pad_alpha: float = 0.0
         self._finalizer = weakref.finalize(self, self._stop.set)
         self_ref = weakref.ref(self)
 
@@ -710,25 +723,34 @@ class ReactionOverlaySource:
     @property
     def ready_to_detach(self) -> bool:
         """True once all bursts finished and the short cooldown elapsed."""
-        if self.controller.is_active:
-            return False
-        idle_since = self._idle_since
-        return idle_since is not None and (time.monotonic() - idle_since) >= 0.5
+        with self._state_lock:
+            if self.controller.is_active:
+                return False
+            idle_since = self._idle_since
+            return idle_since is not None and (time.monotonic() - idle_since) >= 0.5
 
     def attach_compositor_pad(self, pad) -> None:
-        self._pad_ref = weakref.ref(pad) if pad is not None else None
+        with self._state_lock:
+            self._pad_ref = weakref.ref(pad) if pad is not None else None
+            alpha = 1.0 if self.controller.is_active else 0.0
+            self._pad_alpha = alpha
         if pad is not None:
             try:
-                pad.set_property("alpha", 1.0 if self.controller.is_active else 0.0)
+                pad.set_property("alpha", alpha)
             except Exception:  # noqa: BLE001
                 pass
 
     def _set_pad_alpha(self, alpha: float) -> None:
-        ref = self._pad_ref
+        with self._state_lock:
+            target = float(alpha)
+            if abs(target - self._pad_alpha) < 1e-4:
+                return
+            self._pad_alpha = target
+            ref = self._pad_ref
         pad = ref() if ref is not None else None
         if pad is not None:
             try:
-                pad.set_property("alpha", float(alpha))
+                pad.set_property("alpha", target)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -761,22 +783,36 @@ class ReactionOverlaySource:
 
         while not self._stop.is_set():
             if not self.controller.is_active:
-                if self._idle_since is None:
-                    self._idle_since = time.monotonic()
+                with self._state_lock:
+                    if not self.controller.is_active:
+                        if self._idle_since is None:
+                            self._idle_since = time.monotonic()
+                        still_idle = True
+                    else:
+                        still_idle = False
+                if still_idle:
                     self._set_pad_alpha(0.0)
-                # Keep pushing lightweight pre-allocated transparent buffers during
-                # the brief cooldown so GstAggregator never blocks before detach.
-                self._push_bytes(self._empty_bytes, idle_dur_ns)
-                self._stop.wait(idle_step)
-                continue
+                    # Keep pushing lightweight pre-allocated transparent buffers during
+                    # the brief cooldown so GstAggregator never blocks before detach.
+                    self._push_bytes(self._empty_bytes, idle_dur_ns)
+                    self._stop.wait(idle_step)
+                    continue
 
-            self._idle_since = None
+            with self._state_lock:
+                self._idle_since = None
+            self._set_pad_alpha(1.0)
             next_frame = time.monotonic() + step
             rgba, still_active = self.controller.render_frame()
             self._push_bytes(rgba.tobytes(), dur_ns)
             if not still_active:
-                self._idle_since = time.monotonic()
-                self._set_pad_alpha(0.0)
+                with self._state_lock:
+                    if not self.controller.is_active:
+                        self._idle_since = time.monotonic()
+                        hide_now = True
+                    else:
+                        hide_now = False
+                if hide_now:
+                    self._set_pad_alpha(0.0)
                 continue
 
             delay = next_frame - time.monotonic()
@@ -786,7 +822,8 @@ class ReactionOverlaySource:
     def trigger_pad(self, pad: SoundboardPad) -> bool:
         ok = self.controller.trigger_pad(pad)
         if ok:
-            self._idle_since = None
+            with self._state_lock:
+                self._idle_since = None
             self._set_pad_alpha(1.0)
             self._ensure_started()
         return ok
@@ -794,14 +831,16 @@ class ReactionOverlaySource:
     def trigger(self, **kwargs) -> bool:
         ok = self.controller.trigger(**kwargs)
         if ok:
-            self._idle_since = None
+            with self._state_lock:
+                self._idle_since = None
             self._set_pad_alpha(1.0)
             self._ensure_started()
         return ok
 
     def clear(self) -> None:
         self.controller.clear()
-        self._idle_since = time.monotonic() - 1.0
+        with self._state_lock:
+            self._idle_since = time.monotonic() - 1.0
         self._set_pad_alpha(0.0)
 
     def set_audio_level(self, channel: str, peak_db: float, rms_db: float) -> None:

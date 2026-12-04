@@ -166,6 +166,7 @@ class MusicPanelMixin:
         self.music_seek_slider.setAccessibleName("Track position")
         self.music_seek_slider.sliderPressed.connect(self._music_seek_pressed)
         self.music_seek_slider.sliderReleased.connect(self._music_seek_released)
+        self.music_seek_slider.actionTriggered.connect(self._music_seek_action)
         self.music_dur_label = QLabel("00:00")
         self.music_dur_label.setObjectName("muted")
         seek_row.addWidget(self.music_pos_label)
@@ -275,6 +276,8 @@ class MusicPanelMixin:
         self.music_subtabs.addTab(self._music_queue_subtab(), "Queue")
         self.music_subtabs.addTab(self._music_library_subtab(), "Library")
         self.music_subtabs.addTab(self._music_playlists_subtab(), "Playlists")
+        if hasattr(self, "_music_karaoke_subtab"):
+            self.music_subtabs.addTab(self._music_karaoke_subtab(), "Karaoke")
         layout.addWidget(self.music_subtabs, 1)
 
         # Supported codecs footer
@@ -724,6 +727,7 @@ class MusicPanelMixin:
 
     def _poll_music_ui(self) -> None:
         """Refresh seek bar, timestamps, live tags, async library metadata & periodic bookmark."""
+        now = time.monotonic()
         if getattr(self, "_music_meta_dirty", False):
             self._music_meta_dirty = False
             self._refresh_music_library_view()
@@ -733,6 +737,10 @@ class MusicPanelMixin:
             return
         if not hasattr(self.engine, "music_status"):
             return
+        # Throttle GStreamer position queries to ~5 Hz instead of 60 Hz preview tick
+        if now - getattr(self, "_music_last_poll_at", 0.0) < 0.20:
+            return
+        self._music_last_poll_at = now
         st = self.engine.music_status()
         pos_s, dur_s = float(st["pos_s"]), float(st["dur_s"])
         self.music_pos_label.setText(music.format_duration(pos_s))
@@ -752,6 +760,8 @@ class MusicPanelMixin:
         if sig != self._music_last_sig:
             self._music_last_sig = sig
             self._sync_music_ui()
+            if hasattr(self, "_karaoke_on_track_changed"):
+                self._karaoke_on_track_changed(st["path"], st["state"] == "playing")
             if st["state"] in ("playing", "paused"):
                 self._music_pending_resume = None
                 self._save_music_bookmark()
@@ -764,11 +774,28 @@ class MusicPanelMixin:
 
     def _music_seek_released(self) -> None:
         self._music_seeking = False
+        self._music_seek_to_slider(self.music_seek_slider.value())
+
+    def _music_seek_action(self, action: int) -> None:
+        # Handle groove clicks, page steps, and arrow keys when not dragging the handle
+        if self._music_seeking:
+            return
+        if action in (
+            QSlider.SliderAction.SliderSingleStepAdd,
+            QSlider.SliderAction.SliderSingleStepSub,
+            QSlider.SliderAction.SliderPageStepAdd,
+            QSlider.SliderAction.SliderPageStepSub,
+            QSlider.SliderAction.SliderToMinimum,
+            QSlider.SliderAction.SliderToMaximum,
+        ):
+            self._music_seek_to_slider(self.music_seek_slider.sliderPosition())
+
+    def _music_seek_to_slider(self, slider_val: int) -> None:
         if self.engine is None or not hasattr(self.engine, "music_status"):
             return
         dur_s = float(self.engine.music_status().get("dur_s", 0.0))
         if dur_s > 0.1:
-            target = (self.music_seek_slider.value() / 1000.0) * dur_s
+            target = (max(0, min(1000, int(slider_val))) / 1000.0) * dur_s
             self.engine.music_seek(target)
             self._save_music_bookmark()
 
@@ -1002,7 +1029,7 @@ class MusicPanelMixin:
         new_tracks = tracks[:pos] + clean + tracks[pos:]
         self._store_music_tracks(new_tracks)
         self._mark_dirty()
-        if self.engine is not None and hasattr(self.engine, "music_insert_next"):
+        if self._ensure_music_engine_ready() and hasattr(self.engine, "music_insert_next"):
             self.engine.music_insert_next(clean)
         self._sync_music_ui()
         self._save_music_bookmark()

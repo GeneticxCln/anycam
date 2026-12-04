@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog,
     QFrame,
@@ -50,10 +50,13 @@ from .guests import GuestsMixin  # noqa: E402
 from .phone import PhoneMixin  # noqa: E402
 from .widgets_panel import WidgetsPanelMixin  # noqa: E402
 from .music_panel import MusicPanelMixin  # noqa: E402
+from .karaoke_panel import KaraokePanelMixin  # noqa: E402
 from .soundboard_panel import SoundboardPanelMixin  # noqa: E402
+from .voice_panel import VoicePanelMixin  # noqa: E402
+from .millionaire_panel import MillionairePanelMixin  # noqa: E402
 
 
-class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, MusicPanelMixin, SoundboardPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, GuestsMixin, PhoneMixin,
+class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, MusicPanelMixin, KaraokePanelMixin, SoundboardPanelMixin, VoicePanelMixin, MillionairePanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, GuestsMixin, PhoneMixin,
                   QMainWindow):
     """The standalone studio window."""
 
@@ -62,6 +65,9 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
 
     def __init__(self, project: Project | None = None):
         super().__init__()
+        logo_path = config.assets_dir() / "anycam-logo.png"
+        if logo_path.exists():
+            self.setWindowIcon(QIcon(str(logo_path)))
         self.log_event_received.connect(self._append_log_line)
         self._load_warning = ""
         # Windows created with an explicit project are demo/screenshot/test

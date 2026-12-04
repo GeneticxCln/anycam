@@ -113,8 +113,10 @@ class CanvasMixin:
         from .. import reactions
         from ..sources import SourceChain
 
+        gen = getattr(self, "_reaction_overlay_gen", 0) + 1
+        self._reaction_overlay_gen = gen
         source = reactions.ReactionOverlaySource(
-            f"reaction_overlay_src_{id(self) & 0xFFFF:x}",
+            f"reaction_overlay_src_{gen}",
             self.canvas_w,
             self.canvas_h,
             fps=min(int(self.fps), reactions.DEFAULT_FPS),
@@ -128,6 +130,7 @@ class CanvasMixin:
         chain.cleanup.append(source.stop)
         chain.control = source
         self._add(*chain.elements, sync=False)
+        pad = None
         try:
             self._link(chain.elements)
             pad = self.compositor.request_pad_simple("sink_%u")
@@ -140,13 +143,24 @@ class CanvasMixin:
             pad.set_property("zorder", 9999)
             pad.set_property("alpha", 1.0)
             if self._link_to_mixer(chain, pad) != Gst.PadLinkReturn.OK:
+                raise RuntimeError("could not link the reaction overlay pad")
+        except Exception:
+            try:
+                source.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            if pad is not None:
+                try:
+                    peer = pad.get_peer()
+                    if peer is not None:
+                        peer.unlink(pad)
+                except Exception:  # noqa: BLE001
+                    pass
                 try:
                     self.compositor.release_request_pad(pad)
                 except Exception:  # noqa: BLE001
                     pass
-                raise RuntimeError("could not link the reaction overlay pad")
-        except Exception:
-            for el in reversed(chain.elements):
+            for el in chain.elements:
                 el.set_state(Gst.State.NULL)
                 if self.pipeline is not None and el.get_parent() is self.pipeline:
                     self.pipeline.remove(el)
@@ -176,7 +190,8 @@ class CanvasMixin:
         if chain is not None:
             if chain in self.chains:
                 self.chains.remove(chain)
-            for el in reversed(chain.elements):
+            # Stop upstream-to-downstream (appsrc first) so no thread pushes into an unlinked pad
+            for el in chain.elements:
                 try:
                     el.set_state(Gst.State.NULL)
                 except Exception:  # noqa: BLE001

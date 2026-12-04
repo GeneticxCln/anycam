@@ -131,6 +131,10 @@ class MusicPlayer:
         monitor_device: str = "",
         desktop_device: str = "",
         master_monitor_active: bool = False,
+        karaoke_enabled: bool = False,
+        karaoke_vocal_cut: float = 0.85,
+        karaoke_key_semitones: int = 0,
+        karaoke_tempo: float = 1.0,
     ) -> None:
         self._lock = threading.RLock()
         self.channel = channel or f"anycam_music_{uuid.uuid4().hex[:10]}"
@@ -147,10 +151,17 @@ class MusicPlayer:
         self._monitor_device: str = str(monitor_device or "").strip()
         self._desktop_device: str = str(desktop_device or "").strip()
         self._master_monitor_active: bool = bool(master_monitor_active)
+        self._karaoke_enabled: bool = bool(karaoke_enabled)
+        self._karaoke_vocal_cut: float = max(0.0, min(1.0, float(karaoke_vocal_cut)))
+        self._karaoke_key_semitones: int = max(-6, min(6, int(karaoke_key_semitones)))
+        self._karaoke_tempo: float = max(0.75, min(1.25, float(karaoke_tempo)))
 
         self._pipeline: Gst.Pipeline | None = None
         self._bus: Gst.Bus | None = None
         self._mon_volume: Gst.Element | None = None
+        self._karaoke_el: Gst.Element | None = None
+        self._pitch_el: Gst.Element | None = None
+        self._pos_query_el: Gst.Element | None = None
         self._last_pos_s: float = 0.0
         self._last_dur_s: float = 0.0
         self._consecutive_errors: int = 0
@@ -240,7 +251,7 @@ class MusicPlayer:
             self._order_pos = 0
             self._index = order[0]
 
-    def set_tracks(self, items: list[str], *, autoplay: bool = False, start_index: int = 0) -> list[str]:
+    def set_tracks(self, items: list[str], *, autoplay: bool = False, start_index: int | None = None) -> list[str]:
         """Replace the queue; returns missing local file paths (non-fatal)."""
         with self._lock:
             found: list[str] = []
@@ -269,7 +280,10 @@ class MusicPlayer:
                 self.title = self.artist = self.album = ""
                 self.track_changed = True
                 return missing
-            anchor = max(0, min(start_index, len(found) - 1)) if not self._shuffle else None
+            if start_index is not None:
+                anchor: int | None = max(0, min(int(start_index), len(found) - 1))
+            else:
+                anchor = 0 if not self._shuffle else None
             self._rebuild_order(anchor_index=anchor)
             if autoplay:
                 self._start_current()
@@ -300,13 +314,14 @@ class MusicPlayer:
                 if autoplay_if_idle:
                     self._start_current()
             elif added and self._shuffle:
-                # Insert newly added tracks at random positions after the current track
-                cur = self._index
-                tail = [i for i in range(len(self._tracks)) if i != cur]
-                random.shuffle(tail)
-                if cur >= 0:
-                    self._play_order = [cur, *tail]
-                    self._order_pos = 0
+                # Preserve already-played prefix and shuffle only upcoming + new tracks
+                new_indices = list(range(len(self._tracks) - added, len(self._tracks)))
+                pos = max(0, min(self._order_pos, len(self._play_order) - 1)) if self._play_order else 0
+                played_prefix = self._play_order[:pos + 1] if self._play_order else ([self._index] if self._index >= 0 else [])
+                upcoming = [i for i in self._play_order[pos + 1:] if i not in new_indices] + new_indices
+                random.shuffle(upcoming)
+                self._play_order = played_prefix + upcoming
+                self._order_pos = max(0, len(played_prefix) - 1)
             return added
 
     def remove_track(self, idx: int) -> bool:
@@ -477,10 +492,41 @@ class MusicPlayer:
         inter.set_property("sync", True)
         inter.set_property("async", False)
 
-        for el in (decode, conv, res, caps, tee, q_mix, inter):
+        self._karaoke_el = None
+        self._pitch_el = None
+        self._pos_query_el = caps
+        fx_chain: list[Gst.Element] = [conv, res, caps]
+        if self._karaoke_enabled:
+            if Gst.ElementFactory.find("audiokaraoke") is not None:
+                kel = Gst.ElementFactory.make("audiokaraoke", "music_karaoke")
+                if kel is not None:
+                    kel.set_property("level", float(self._karaoke_vocal_cut))
+                    kel.set_property("mono-level", float(self._karaoke_vocal_cut))
+                    kel.set_property("filter-band", 220.0)
+                    kel.set_property("filter-width", 100.0)
+                    self._karaoke_el = kel
+                    fx_chain.append(kel)
+            if Gst.ElementFactory.find("pitch") is not None:
+                pel = Gst.ElementFactory.make("pitch", "music_pitch")
+                if pel is not None:
+                    pel.set_property("pitch", float(2.0 ** (self._karaoke_key_semitones / 12.0)))
+                    pel.set_property("tempo", float(self._karaoke_tempo))
+                    pel.set_property("rate", 1.0)
+                    self._pitch_el = pel
+                    fx_chain.append(pel)
+            if self._karaoke_el is not None or self._pitch_el is not None:
+                fx_conv = Gst.ElementFactory.make("audioconvert", "music_karaoke_conv")
+                fx_res = Gst.ElementFactory.make("audioresample", "music_karaoke_res")
+                fx_caps = Gst.ElementFactory.make("capsfilter", "music_karaoke_caps")
+                if all(e is not None for e in (fx_conv, fx_res, fx_caps)):
+                    fx_caps.set_property("caps", Gst.Caps.from_string("audio/x-raw,format=F32LE,rate=48000,channels=2"))
+                    fx_chain.extend([fx_conv, fx_res, fx_caps])
+
+        for el in (decode, *fx_chain, tee, q_mix, inter):
             pipe.add(el)
-        if not (conv.link(res) and res.link(caps) and caps.link(tee)):
-            raise RuntimeError("could not link music conversion chain")
+        for a, b in zip(fx_chain, [*fx_chain[1:], tee]):
+            if not a.link(b):
+                raise RuntimeError(f"could not link music chain ({a.get_name()} -> {b.get_name()})")
         tpad = tee.request_pad_simple("src_%u")
         if tpad is None or tpad.link(q_mix.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
             raise RuntimeError("could not link music tee to interaudiosink queue")
@@ -562,6 +608,9 @@ class MusicPlayer:
         self._pipeline = None
         self._bus = None
         self._mon_volume = None
+        self._karaoke_el = None
+        self._pitch_el = None
+        self._pos_query_el = None
         if pipe is not None:
             try:
                 pipe.set_state(Gst.State.NULL)
@@ -706,22 +755,38 @@ class MusicPlayer:
         with self._lock:
             if self._pipeline is None or self._state == "stopped":
                 return False
-            target_ns = max(0, int(float(seconds) * Gst.SECOND))
+            # GStreamer's pitch element scales downstream timestamps by 1/tempo;
+            # seeking upstream of pitch (on _pos_query_el) or converting keeps
+            # seeks anchored to original song seconds.
+            target_s = max(0.0, float(seconds))
+            scale = float(self._karaoke_tempo) if self._pitch_el is not None else 1.0
+            target_ns = max(0, int((target_s / max(0.5, scale)) * Gst.SECOND))
             ok = bool(self._pipeline.seek_simple(
                 Gst.Format.TIME,
                 Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
                 target_ns,
             ))
             if ok:
-                self._last_pos_s = max(0.0, float(seconds))
+                self._last_pos_s = target_s
             return ok
 
     def position_duration(self) -> tuple[float, float]:
         with self._lock:
             if self._pipeline is None or self._state == "stopped":
                 return 0.0, self._last_dur_s
-            ok_p, pos = self._pipeline.query_position(Gst.Format.TIME)
-            ok_d, dur = self._pipeline.query_duration(Gst.Format.TIME)
+            # Query upstream of ``pitch`` when available so Karaoke tempo
+            # scaling (0.75x..1.25x) never distorts song/LRC timestamps.
+            q_el = self._pos_query_el or self._pipeline
+            ok_p, pos = q_el.query_position(Gst.Format.TIME)
+            ok_d, dur = q_el.query_duration(Gst.Format.TIME)
+            if not ok_p or pos < 0 or pos == Gst.CLOCK_TIME_NONE:
+                ok_p, pos = self._pipeline.query_position(Gst.Format.TIME)
+                if ok_p and pos >= 0 and pos != Gst.CLOCK_TIME_NONE and self._pitch_el is not None:
+                    pos = int(pos * float(self._karaoke_tempo))
+            if not ok_d or dur <= 0 or dur == Gst.CLOCK_TIME_NONE:
+                ok_d, dur = self._pipeline.query_duration(Gst.Format.TIME)
+                if ok_d and dur > 0 and dur != Gst.CLOCK_TIME_NONE and self._pitch_el is not None:
+                    dur = int(dur * float(self._karaoke_tempo))
             if ok_p and pos >= 0 and pos != Gst.CLOCK_TIME_NONE:
                 self._last_pos_s = pos / float(Gst.SECOND)
             if ok_d and dur > 0 and dur != Gst.CLOCK_TIME_NONE:
@@ -790,6 +855,47 @@ class MusicPlayer:
             else:
                 _ok, self.monitor_error = self._can_monitor_locally()
 
+    def set_karaoke(
+        self,
+        *,
+        enabled: bool | None = None,
+        vocal_cut: float | None = None,
+        key_semitones: int | None = None,
+        tempo: float | None = None,
+    ) -> None:
+        """Update live Karaoke vocal remover, key shift, and tempo."""
+        with self._lock:
+            was_enabled = self._karaoke_enabled
+            if enabled is not None:
+                self._karaoke_enabled = bool(enabled)
+            if vocal_cut is not None:
+                self._karaoke_vocal_cut = max(0.0, min(1.0, float(vocal_cut)))
+            if key_semitones is not None:
+                self._karaoke_key_semitones = max(-6, min(6, int(key_semitones)))
+            if tempo is not None:
+                self._karaoke_tempo = max(0.75, min(1.25, float(tempo)))
+
+            # Fast atomic in-place update when Karaoke DSP is already in the pipeline
+            if self._karaoke_enabled == was_enabled:
+                if self._karaoke_el is not None:
+                    self._karaoke_el.set_property("level", float(self._karaoke_vocal_cut))
+                    self._karaoke_el.set_property("mono-level", float(self._karaoke_vocal_cut))
+                if self._pitch_el is not None:
+                    self._pitch_el.set_property("pitch", float(2.0 ** (self._karaoke_key_semitones / 12.0)))
+                    self._pitch_el.set_property("tempo", float(self._karaoke_tempo))
+                return
+
+            # Toggled Off <-> On while playing: seamlessly reopen at current position
+            if self._state in ("playing", "paused") and self._pipeline is not None:
+                pos, _dur = self.position_duration()
+                was_paused = self._state == "paused"
+                if self._start_current():
+                    if pos > 0.25 and not is_stream_uri(self.current_path) and self._pipeline is not None:
+                        self._pipeline.get_state(int(1.0 * Gst.SECOND))
+                        self.seek(pos)
+                    if was_paused:
+                        self.pause()
+
     # ------------------------------------------------------------ bus polling
     def poll(self) -> bool:
         """Drain music bus messages (EOS, ERROR, TAG). Returns True if track advanced/changed."""
@@ -826,6 +932,22 @@ class MusicPlayer:
                     break
                 elif msg.type == Gst.MessageType.ERROR:
                     err, _debug = msg.parse_error()
+                    src_name = msg.src.get_name() if msg.src is not None else ""
+                    if src_name == "music_mon_sink":
+                        # Local speaker monitor failed asynchronously (e.g. unplugged headphones):
+                        # keep stream music playing without the monitor branch instead of skipping tracks.
+                        pos, _dur = self.position_duration()
+                        was_paused = self._state == "paused"
+                        self._local_monitor = False
+                        self.monitor_error = f"local music monitor stopped: {err.message}"
+                        if self._start_current():
+                            if pos > 0.25 and not is_stream_uri(self.current_path) and self._pipeline is not None:
+                                self._pipeline.get_state(int(1.0 * Gst.SECOND))
+                                self.seek(pos)
+                            if was_paused:
+                                self.pause()
+                        changed = True
+                        break
                     bad_name = track_display_name(self.current_path) or "track"
                     self.last_error = f"Could not play {bad_name}: {err.message}"
                     self._consecutive_errors += 1

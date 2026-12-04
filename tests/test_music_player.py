@@ -345,3 +345,72 @@ def test_master_monitor_prevents_double_music_speakers_and_clears_stale_error(tm
         assert eng.report.media_error == ""
     finally:
         eng.stop()
+
+
+def test_music_player_survives_engine_rebuild_without_changing_song(tmp_path):
+    """P0-1 regression: changing layout/orientation/FPS rebuilds must NOT change or restart the playing song."""
+    from PySide6.QtWidgets import QApplication
+    from anycam.gui_many import ManyCamWindow
+
+    t1 = write_tone(tmp_path / "song_a.wav", seconds=3.0, freq=440.0)
+    t2 = write_tone(tmp_path / "song_b.wav", seconds=3.0, freq=523.25)
+    t3 = write_tone(tmp_path / "song_c.wav", seconds=3.0, freq=659.25)
+
+    _app = QApplication.instance() or QApplication([])
+    proj = Project(scenes=[Scene("s1", "Main", layers=[Layer("cam1", "test", "Test", box=(0.0, 0.0, 1.0, 1.0))])], active_scene="s1")
+    proj.audio.media_file = t1
+    proj.audio.media_playlist = [t2, t3]
+    proj.audio.media_shuffle = True
+    proj.audio.media_monitor = False
+    proj.soundboard.local_monitor = False
+
+    win = ManyCamWindow(project=proj)
+    try:
+        win.headless = True
+        win.start_engine()
+        assert win.engine is not None
+        player_before = win.engine.music_player
+        assert player_before is not None
+        # Explicitly start track 2 (index 1) while shuffle is ON
+        win.engine.music_set_tracks([t1, t2, t3], autoplay=True, start_index=1)
+        pump_for(win.engine, 0.35)
+        st_before = win.engine.music_status()
+        assert st_before["state"] == "playing"
+        assert st_before["index"] == 1
+        assert st_before["path"] == t2
+
+        # Trigger full canvas rebuild (as happens on Portrait/Landscape or resolution switch)
+        win.restart_engine()
+        assert win.engine is not None
+        assert win.engine.music_player is player_before
+        pump_for(win.engine, 0.20)
+        st_after = win.engine.music_status()
+        assert st_after["state"] == "playing"
+        assert st_after["index"] == 1
+        assert st_after["path"] == t2
+    finally:
+        win.shutdown()
+        win.close()
+
+
+def test_shuffle_honors_start_index_and_preserves_played_prefix_on_add(tmp_path):
+    """P1-3 & P2-1 regression: explicit start_index works while shuffled, and add_tracks keeps history."""
+    tracks = [write_tone(tmp_path / f"t{i}.wav", seconds=1.0, freq=400.0 + i * 40.0) for i in range(4)]
+    p = music.MusicPlayer(shuffle=True, repeat="all", local_monitor=False)
+    try:
+        p.set_tracks(tracks[:3], autoplay=False, start_index=2)
+        assert p.index == 2
+        assert p.current_path == tracks[2]
+        assert p._play_order[0] == 2
+        p.add_tracks([tracks[3]], autoplay_if_idle=False)
+        assert p.index == 2
+        assert p._play_order[0] == 2
+        assert sorted(p._play_order) == [0, 1, 2, 3]
+    finally:
+        p.stop()
+
+
+def test_music_stream_url_is_not_flagged_missing():
+    """P1-10a regression: HTTP/HTTPS radio streams are not checked with Path.exists()."""
+    eng = make_engine(AudioConfig(media_file="https://stream.example.invalid/radio.mp3"))
+    assert "not found" not in (eng.report.media_error or "")

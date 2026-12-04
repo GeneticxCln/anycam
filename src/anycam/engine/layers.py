@@ -333,6 +333,10 @@ class LayerMixin:
                 title, artist, _p = player.current_metadata()
                 if title and hasattr(chain.control, "set_music_track"):
                     chain.control.set_music_track(title, artist)
+            if layer.kind == "millionaire" and getattr(self, "_millionaire_state", None) is not None:
+                ctrl = getattr(chain, "control", None)
+                if ctrl is not None and hasattr(ctrl, "set_game_state"):
+                    ctrl.set_game_state(self._millionaire_state)
             self._watch_source_size(chain, layer)
             mode = getattr(chain, "camera_mode", None)
             if mode is not None:
@@ -423,6 +427,8 @@ class LayerMixin:
             raise RuntimeError(f"could not link {layer.name} into the compositor")
         self._layer_pads[layer.id] = pad
         self._layer_chains[layer.id] = chain
+        if layer.kind == "karaoke" and hasattr(self, "_sync_karaoke_widgets"):
+            self._sync_karaoke_widgets()
         self.ensure_layer_audio(layer)
 
         def on_first_buffer(_pad, _info, layer_id=layer.id):
@@ -1337,3 +1343,14 @@ class LayerMixin:
             return True
         except Exception:  # noqa: BLE001 - keep other layers alive
             return False
+
+    def push_millionaire_state(self, state: dict) -> int:
+        """Update every live ``millionaire`` broadcast overlay without rebuilding."""
+        self._millionaire_state = dict(state)
+        updated = 0
+        for chain in getattr(self, "_layer_chains", {}).values():
+            ctrl = getattr(chain, "control", None)
+            if ctrl is not None and hasattr(ctrl, "set_game_state"):
+                ctrl.set_game_state(self._millionaire_state)
+                updated += 1
+        return updated

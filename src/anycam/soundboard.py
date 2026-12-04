@@ -42,7 +42,7 @@ MAX_VOICES: int = 16
 MAX_CLIP_SECONDS: float = 30.0
 MAX_CLIP_FRAMES: int = int(SAMPLE_RATE * MAX_CLIP_SECONDS)
 CACHE_MAX_BYTES: int = 64 * 1024 * 1024  # 64 MB LRU cap for custom clips
-IDLE_TAIL_BLOCKS: int = 40       # ~0.8 s of silence tail before putting pipeline to sleep
+IDLE_TAIL_BLOCKS: int = 250      # ~5.0 s silence tail to prevent cold-start attack clipping
 
 AUDIO_FILE_FILTER = (
     "Audio (*.wav *.mp3 *.ogg *.oga *.opus *.flac *.m4a *.aac *.webm *.mka "
@@ -695,6 +695,20 @@ class AudioClipCache:
             self._entries.clear()
             self._total_bytes = 0
 
+    def peek(self, path: str | Path) -> np.ndarray | None:
+        """Return cached PCM without blocking on disk/GStreamer decode, or None."""
+        try:
+            resolved = Path(path).expanduser().resolve()
+            st = resolved.stat()
+            key = (str(resolved), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None:
+                self._entries.move_to_end(key)
+            return hit
+
     def get_or_decode(self, path: str | Path, *, timeout_s: float = 5.0) -> np.ndarray:
         resolved = Path(path).expanduser().resolve()
         st = resolved.stat()
@@ -1096,15 +1110,48 @@ class SoundboardPlayer:
         self.last_error = ""
         return True
 
-    def trigger_file(self, path: str | Path, *, volume: float = 1.0) -> bool:
-        try:
-            pcm = self.cache.get_or_decode(path)
-        except Exception as exc:  # noqa: BLE001
-            self.last_error = str(exc)
+    def trigger_file(self, path: str | Path, *, volume: float = 1.0, async_decode: bool = True) -> bool:
+        cached = self.cache.peek(path)
+        if cached is not None:
+            self.mixer.trigger(cached, gain=volume)
+            self._ensure_feeder_thread()
+            self._wake_event.set()
+            self.last_error = ""
+            return True
+        resolved = Path(path).expanduser()
+        if not resolved.is_file():
+            self.last_error = f"soundboard audio file not found: {resolved}"
             return False
-        self.mixer.trigger(pcm, gain=volume)
-        self._ensure_feeder_thread()
-        self._wake_event.set()
+        if not async_decode:
+            try:
+                pcm = self.cache.get_or_decode(resolved)
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = str(exc)
+                return False
+            self.mixer.trigger(pcm, gain=volume)
+            self._ensure_feeder_thread()
+            self._wake_event.set()
+            self.last_error = ""
+            return True
+
+        def _decode_and_fire() -> None:
+            try:
+                pcm = self.cache.get_or_decode(resolved)
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = str(exc)
+                return
+            if self._stop_event.is_set():
+                return
+            self.mixer.trigger(pcm, gain=volume)
+            self._ensure_feeder_thread()
+            self._wake_event.set()
+            self.last_error = ""
+
+        threading.Thread(
+            target=_decode_and_fire,
+            name="anycam-sb-decode",
+            daemon=True,
+        ).start()
         self.last_error = ""
         return True
 

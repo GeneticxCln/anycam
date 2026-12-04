@@ -467,8 +467,8 @@ class PreviewWidget(QWidget):
         if self.scene is None or not self.canvas_rect().contains(pos):
             return None
         for layer in reversed(self.scene.ordered()):
-            if layer.kind == "drawing":
-                continue   # full-canvas and on top: it must not swallow clicks
+            if layer.kind in ("drawing", "millionaire"):
+                continue   # full-canvas HUD overlays must not swallow clicks on sources below
             if getattr(layer, "role", "") == "backdrop":
                 continue   # the stage is behind everything: never picked by a click
             if self.box_rect(layer).contains(pos):

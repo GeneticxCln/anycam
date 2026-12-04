@@ -56,6 +56,8 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         vcam_output: VcamOutput | None = None,
         vmic_output=None,
         vspeaker_bus=None,
+        music_player=None,
+        autoplay_music: bool = True,
         preview: bool = False,
         audio: bool = False,
         rtmp: str | None = None,
@@ -135,6 +137,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self.vcam_output = vcam_output
         self.vmic_output = vmic_output
         self.vspeaker_bus = vspeaker_bus
+        self._shared_music_player = music_player
+        self._owns_music_player = music_player is None
+        self._autoplay_music = bool(autoplay_music)
         self.preview = preview
         self.audio = audio
         self.rtmp = rtmp or ""
@@ -243,6 +248,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._vmic_branch: tuple | None = None
         self.mic_source: Gst.Element | None = None
         self.mic_volume: Gst.Element | None = None
+        self._voice_changer_rack = None
         self.desktop_volume: Gst.Element | None = None
         self._vcam_error_from_output = False
         self.mic_level_db: float | None = None
@@ -400,7 +406,8 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         if self.preview:
             self._build_preview()
         media = self.project.audio.media_file
-        if media and not Path(media).expanduser().exists():
+        if media and not (media.strip().lower().startswith(("http://", "https://"))
+                          or Path(media).expanduser().exists()):
             self.report.media_error = f"media audio file not found: {media}"
         if self.audio:
             # Build audio whenever it is requested, even in preview-only mode.
@@ -762,6 +769,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._rtmp_audio_tee = None
         self._mic_conv = None
         self._mic_dsp_elements = []
+        self._voice_changer_rack = None
         self._remove_blur_probe()
         self._canvas_caps_element = None
         self._extra_vcam_outputs = []

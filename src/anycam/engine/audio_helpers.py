@@ -114,8 +114,10 @@ def delay_ms(value) -> int:
     return int(max(0, min(MAX_DELAY_MS, round(number))))
 
 
-def voice_elements(audio, prefix: str = "mic_fx") -> list[Gst.Element]:
-    """Transient suppressor, gate/compressor and equaliser for the mic, or []."""
+def voice_elements(audio, prefix: str = "mic_fx", *, vc_out: dict | None = None) -> list[Gst.Element]:
+    """Transient suppressor, gate/compressor, equaliser and voice changer for the mic, or []."""
+    from .. import voice_changer
+
     elements: list[Gst.Element] = []
     if bool(getattr(audio, "mic_neural_denoise", False)):
         from .. import audio_denoise
@@ -132,6 +134,12 @@ def voice_elements(audio, prefix: str = "mic_fx") -> list[Gst.Element]:
         for band, gain in enumerate(EQ_PRESETS[eq]):
             equaliser.set_property(f"band{band}", float(gain))
         elements.append(equaliser)
+    vc_cfg = getattr(audio, "voice_changer", None)
+    if voice_changer.voice_changer_active(vc_cfg):
+        rack = voice_changer.VoiceChangerRack(vc_cfg, prefix=f"{prefix}_vc")
+        elements.extend(rack.elements)
+        if vc_out is not None:
+            vc_out["rack"] = rack
     if elements:
         # audiodynamic wants an explicit float format; give each stage one.
         elements.insert(0, make("audioconvert", f"{prefix}_conv"))
@@ -149,6 +157,8 @@ def delay_element(milliseconds, name: str):
 
 
 def describe_voice_fx(audio) -> str:
+    from .. import voice_changer
+
     parts = []
     if getattr(audio, "mic_neural_denoise", False):
         parts.append("transient click suppressor")
@@ -158,6 +168,9 @@ def describe_voice_fx(audio) -> str:
     eq = preset_name(getattr(audio, "mic_eq", "flat"), EQ_PRESETS, "flat")
     if eq != "flat":
         parts.append(f"{EQ_LABELS[eq].lower()} equaliser")
+    vc_desc = voice_changer.describe(getattr(audio, "voice_changer", None))
+    if vc_desc:
+        parts.append(vc_desc)
     return ", ".join(parts)
 
 
