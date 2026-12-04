@@ -502,41 +502,35 @@ def test_real_browser_firefox_permission_denial_and_invalid_link(tmp_path):
             time.sleep(0.1)
         assert "Missing invitation link" in err_text
 
-        # Valid link with denied camera/mic permissions shows clear recovery message
+        # Valid link with denied/missing camera/mic shows clear recovery message
         # Navigate through about:blank first so the browser does a full document load
         # (same-URL #fragment navigation does not reload the document).
         client.cmd("WebDriver:Navigate", {"url": "about:blank"})
         _, url = service.create_invite(label="Denied Test")
         client.cmd("WebDriver:Navigate", {"url": url})
-        deadline = time.monotonic() + 10.0
-        media_notice = ""
+        # Always verify the explicit NotAllowedError permission-denial branch in guest.js
+        # (on headless CI VMs without /dev/video*, getUserMedia rejects with NotFoundError first).
+        deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
-            # In headless Firefox, override getUserMedia to simulate explicit user denial
-            # if the browser shows a silent non-interactive prompt instead of rejecting immediately.
+            if client.execute_js("return !document.getElementById('lobby-view').hidden;"):
+                break
+            time.sleep(0.1)
+        client.execute_js(
+            "navigator.mediaDevices.getUserMedia = () => Promise.reject("
+            "  Object.assign(new Error('Permission denied'), {name: 'NotAllowedError'}));"
+            "openLocalMedia();"
+        )
+        media_notice = ""
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
             media_notice = client.execute_js(
                 "const b = document.getElementById('media-error-box');"
                 "return (b && !b.hidden) ? b.textContent : '';"
             ) or ""
-            if media_notice:
+            if "permission was denied" in media_notice.lower():
                 break
-            time.sleep(0.15)
-        if not media_notice:
-            # Explicitly exercise the NotAllowedError permission-denial branch in guest.js
-            client.execute_js(
-                "navigator.mediaDevices.getUserMedia = () => Promise.reject("
-                "  Object.assign(new Error('Permission denied'), {name: 'NotAllowedError'}));"
-                "openLocalMedia();"
-            )
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                media_notice = client.execute_js(
-                    "const b = document.getElementById('media-error-box');"
-                    "return (b && !b.hidden) ? b.textContent : '';"
-                ) or ""
-                if media_notice:
-                    break
-                time.sleep(0.1)
-        assert "permission was denied" in media_notice.lower() or "denied" in media_notice.lower()
+            time.sleep(0.1)
+        assert "permission was denied" in media_notice.lower()
 
         # Invalid token join attempt shows clear error message in join-error-box
         client.cmd("WebDriver:Navigate", {"url": "about:blank"})
