@@ -50,9 +50,10 @@ from .guests import GuestsMixin  # noqa: E402
 from .phone import PhoneMixin  # noqa: E402
 from .widgets_panel import WidgetsPanelMixin  # noqa: E402
 from .music_panel import MusicPanelMixin  # noqa: E402
+from .soundboard_panel import SoundboardPanelMixin  # noqa: E402
 
 
-class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, MusicPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, GuestsMixin, PhoneMixin,
+class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, MusicPanelMixin, SoundboardPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, GuestsMixin, PhoneMixin,
                   QMainWindow):
     """The standalone studio window."""
 

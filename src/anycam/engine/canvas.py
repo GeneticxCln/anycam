@@ -98,6 +98,144 @@ class CanvasMixin:
             f"{self.canvas_w}x{self.canvas_h}@{self.fps} zorder=0",
             file=sys.stderr, flush=True)
 
+    def _attach_reaction_overlay(self):
+        """Lazily attach the top-most (zorder=9999) reaction overlay pad without rebuilding.
+
+        Keeping the pad detached until a reaction actually triggers gives true
+        0% CPU/GPU overhead and zero compositor latency impact when idle.
+        """
+        existing = getattr(self, "_reaction_overlay", None)
+        if existing is not None:
+            return existing
+        if (self.pipeline is None or self.compositor is None
+                or getattr(self, "_stopped", False) or getattr(self, "_stopping", False)):
+            return None
+        from .. import reactions
+        from ..sources import SourceChain
+
+        source = reactions.ReactionOverlaySource(
+            f"reaction_overlay_src_{id(self) & 0xFFFF:x}",
+            self.canvas_w,
+            self.canvas_h,
+            fps=min(int(self.fps), reactions.DEFAULT_FPS),
+        )
+        caps = caps_filter(
+            f"video/x-raw,format=RGBA,width={source.width},height={source.height}",
+        )
+        chain = SourceChain()
+        chain.add(source.appsrc, caps)
+        chain.tail = caps
+        chain.cleanup.append(source.stop)
+        chain.control = source
+        self._add(*chain.elements, sync=False)
+        try:
+            self._link(chain.elements)
+            pad = self.compositor.request_pad_simple("sink_%u")
+            if pad is None:
+                raise RuntimeError("compositor refused the reaction overlay pad")
+            pad.set_property("xpos", 0)
+            pad.set_property("ypos", 0)
+            pad.set_property("width", self.canvas_w)
+            pad.set_property("height", self.canvas_h)
+            pad.set_property("zorder", 9999)
+            pad.set_property("alpha", 1.0)
+            if self._link_to_mixer(chain, pad) != Gst.PadLinkReturn.OK:
+                try:
+                    self.compositor.release_request_pad(pad)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise RuntimeError("could not link the reaction overlay pad")
+        except Exception:
+            for el in reversed(chain.elements):
+                el.set_state(Gst.State.NULL)
+                if self.pipeline is not None and el.get_parent() is self.pipeline:
+                    self.pipeline.remove(el)
+            raise
+        self._reaction_chain = chain
+        self._reaction_overlay = source
+        self._reaction_pad = pad
+        self.chains.append(chain)
+        source.attach_compositor_pad(pad)
+        for el in reversed(chain.elements):
+            self._sync_state(el)
+        return source
+
+    def _detach_reaction_overlay(self) -> None:
+        """Detach and remove the reaction overlay pad when idle (0% idle overhead)."""
+        source = getattr(self, "_reaction_overlay", None)
+        chain = getattr(self, "_reaction_chain", None)
+        pad = getattr(self, "_reaction_pad", None)
+        self._reaction_overlay = None
+        self._reaction_chain = None
+        self._reaction_pad = None
+        if source is not None:
+            try:
+                source.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        if chain is not None:
+            if chain in self.chains:
+                self.chains.remove(chain)
+            for el in reversed(chain.elements):
+                try:
+                    el.set_state(Gst.State.NULL)
+                except Exception:  # noqa: BLE001
+                    pass
+        if pad is not None:
+            try:
+                peer = pad.get_peer()
+                if peer is not None:
+                    peer.unlink(pad)
+            except Exception:  # noqa: BLE001
+                pass
+            if self.compositor is not None:
+                try:
+                    self.compositor.release_request_pad(pad)
+                except Exception:  # noqa: BLE001
+                    pass
+        if chain is not None and self.pipeline is not None:
+            for el in reversed(chain.elements):
+                try:
+                    if el.get_parent() is self.pipeline:
+                        self.pipeline.remove(el)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def service_reactions(self) -> None:
+        """Auto-detach the reaction overlay once all bursts finish."""
+        source = getattr(self, "_reaction_overlay", None)
+        if source is not None and source.ready_to_detach:
+            self._detach_reaction_overlay()
+
+    def trigger_reaction_pad(self, pad) -> bool:
+        """Fire a synchronized visual reaction from a ``SoundboardPad`` (zero rebuild)."""
+        if getattr(self, "_stopped", False) or getattr(self, "_stopping", False):
+            return False
+        if (getattr(pad, "reaction_kind", "none") or "none").strip().lower() == "none":
+            return False
+        overlay_src = self._attach_reaction_overlay()
+        if overlay_src is None:
+            return False
+        return bool(overlay_src.trigger_pad(pad))
+
+    def trigger_reaction(self, **kwargs) -> bool:
+        """Fire an ad-hoc visual reaction on the top-most reaction pad."""
+        if getattr(self, "_stopped", False) or getattr(self, "_stopping", False):
+            return False
+        if str(kwargs.get("kind", "none") or "none").strip().lower() == "none":
+            return False
+        overlay_src = self._attach_reaction_overlay()
+        if overlay_src is None:
+            return False
+        return bool(overlay_src.trigger(**kwargs))
+
+    def clear_reactions(self) -> None:
+        """Immediately dismiss all active visual reactions and return to 0% idle overhead."""
+        overlay_src = getattr(self, "_reaction_overlay", None)
+        if overlay_src is not None:
+            overlay_src.clear()
+            self._detach_reaction_overlay()
+
     def _sync_standby_label(self) -> None:
         """Show the standby "AnyCam" caption only while nothing is on the canvas.
 

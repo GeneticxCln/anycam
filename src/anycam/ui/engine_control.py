@@ -27,6 +27,8 @@ class EngineMixin:
     def start_engine(self) -> None:
         if self.engine is not None:
             return
+        if hasattr(self, "_shutdown_standalone_sb_player"):
+            self._shutdown_standalone_sb_player()
         # A saved project may name a camera that is not plugged in yet.  Keep
         # its box as a placeholder and start the rest of the scene instead of
         # failing the whole preview.
@@ -350,6 +352,7 @@ class EngineMixin:
             ("auxiliary windows", self._close_auxiliary_windows),
             ("studio preview", lambda: self._stop_studio_preview() if hasattr(self, "_stop_studio_preview") else None),
             ("music bookmark", lambda: self._save_music_bookmark() if hasattr(self, "_save_music_bookmark") else None),
+            ("soundboard preview", lambda: self._shutdown_standalone_sb_player() if hasattr(self, "_shutdown_standalone_sb_player") else None),
             ("engine", lambda: self.stop_engine() if self.engine is not None else None),
             ("recorder", self._finish_recorder),
             ("virtual camera", self._finish_vcam_output),

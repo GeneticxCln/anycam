@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.13.0 - 2026-12-04
+
+- **Studio Soundboard with Synchronized On-Canvas Animation Reactions:**
+  - Added a zero-dependency **Polyphonic Studio Soundboard** (`src/anycam/soundboard.py`) featuring **12 built-in procedural 48 kHz stereo SFX** (Airhorn, Applause, Victory Fanfare, Ba-Dum-Tss, Sad Trombone, Vine Boom, Laugh Pop, Record Scratch, Laser Zap, Level Up, Studio Ding, Drama Sting), custom local audio clip decoding (`.wav`, `.mp3`, `.ogg`, `.opus`, `.flac`, `.m4a`, etc.) inside a bounded 64 MB LRU cache (30 s clip cap), and a 16-voice NumPy mixer with smooth `tanh` soft-limiting.
+  - Wired Soundboard audio via `interaudiosrc` directly into `AnyCamEngine._content_mixer` with a live level meter (plus an optional feedback-guarded **Hear locally** speaker monitor), so pads automatically flow into recordings, RTMP streams, virtual mic, remote guest return audio, and audio-reactive stage/widget effects with **zero canvas rebuilds**.
+  - Added **Synchronized On-Canvas Visual Reactions** (`src/anycam/reactions.py`): overlapping timed bursts supporting all 40+ `particles.PRESETS` animations, physics-driven **Emoji Explosion Bursts**, elastic broadcast **Callout Badges**, and accent-colored **Screen Edge Flashes** on a dynamically attached `zorder=9999` overlay that survives scene switches and auto-detaches when idle for **0% idle CPU/GPU overhead**.
+  - Added a Stream Deck-style **Soundboard (`SFX`)** inspector tab & left-rail grid icon (`src/anycam/ui/soundboard_panel.py`) with category filters, Pad Editor dialog (Add / Edit / Duplicate / Reorder / Delete / Restore Defaults), master gain/mute/local-monitor/reactions/**Stop All** controls, conflict-free `Alt+Shift+1..9` & `Alt+Shift+0` hotkeys, `anycam ctl soundboard <pad|stop>` CLI control, `Project.soundboard` persistence, and full German localization.
+
 ## 1.12.0 - 2026-12-04
 
 - **Remote Guests — Browser-Based Two-Way Live Video & Audio (WebRTC):**

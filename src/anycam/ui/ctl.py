@@ -35,7 +35,7 @@ class CtlMixin:
         return -1
 
     def ctl_action_names(self) -> list[str]:
-        return sorted(set(self._hotkey_actions()) | {"scene", "state", "list"})
+        return sorted(set(self._hotkey_actions()) | {"scene", "soundboard", "state", "list"})
 
     def ctl_dispatch(self, request: dict) -> dict:
         """Run one request on the UI thread; never raises."""
@@ -56,6 +56,11 @@ class CtlMixin:
                 if index < 0:
                     return {"ok": False, "error": f"no scene \"{argument}\""}
                 self.switch_scene(index)
+            elif action == "soundboard":
+                if argument.strip().lower() in ("stop", "clear", "off"):
+                    self.stop_soundboard()
+                elif not self.trigger_soundboard_pad(argument):
+                    return {"ok": False, "error": f"no soundboard pad \"{argument}\""}
             else:
                 handler = self._hotkey_actions().get(action)
                 if handler is None:

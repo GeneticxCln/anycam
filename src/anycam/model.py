@@ -923,6 +923,186 @@ class GuestConfig:
         return cfg
 
 
+_SOUNDBOARD_CATEGORIES = ("Hype", "Comedy", "Alerts", "SFX", "Custom")
+_SOUNDBOARD_SOUND_KINDS = ("builtin", "file", "none")
+_SOUNDBOARD_REACTION_KINDS = ("none", "preset", "emoji-burst", "callout-badge", "screen-flash")
+
+
+@dataclass
+class SoundboardPad:
+    """One triggerable soundboard pad paired with an optional visual reaction."""
+
+    id: str
+    name: str
+    category: str = "Hype"          # Hype | Comedy | Alerts | SFX | Custom
+    icon: str = "🔊"
+    color: str = "#5eead0"
+    sound_kind: str = "builtin"     # builtin | file | none
+    sound_source: str = "airhorn"   # built-in synth key or local audio path
+    volume: float = 1.0             # 0.0 .. 2.0
+    reaction_kind: str = "none"     # none | preset | emoji-burst | callout-badge | screen-flash
+    reaction_preset: str = ""       # particles.PRESETS key when reaction_kind == "preset"
+    reaction_emoji: str = ""        # emoji(s) for burst / badge / accent pop
+    reaction_text: str = ""         # optional callout banner text
+    reaction_duration: float = 2.5  # 0.4 .. 8.0 s
+    reaction_flash: bool = False    # optional subtle edge/screen flash accent
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "SoundboardPad":
+        if not isinstance(data, dict):
+            raise ValueError("soundboard pad entry is not an object")
+        pad_id = _ident(data.get("id"), "pad")
+        raw_name = data.get("name")
+        name = raw_name.strip()[:48] if isinstance(raw_name, str) and raw_name.strip() else "Pad"
+        pad = cls(id=pad_id, name=name)
+        for item in fields(cls):
+            if item.name in ("id", "name") or item.name not in data:
+                continue
+            setattr(pad, item.name, _coerce(data[item.name], getattr(pad, item.name)))
+        if pad.category not in _SOUNDBOARD_CATEGORIES:
+            pad.category = "Custom"
+        pad.icon = (pad.icon or "🔊").strip()[:8] or "🔊"
+        color = (pad.color or "#5eead0").strip()
+        pad.color = color if re.fullmatch(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?", color) else "#5eead0"
+        sk = pad.sound_kind.strip().lower()
+        pad.sound_kind = sk if sk in _SOUNDBOARD_SOUND_KINDS else "builtin"
+        pad.sound_source = pad.sound_source.strip()
+        pad.volume = geometry.clamp(pad.volume, 0.0, 2.0)
+        rk = pad.reaction_kind.strip().lower()
+        pad.reaction_kind = rk if rk in _SOUNDBOARD_REACTION_KINDS else "none"
+        pad.reaction_preset = pad.reaction_preset.strip()[:64]
+        pad.reaction_emoji = pad.reaction_emoji.strip()[:24]
+        pad.reaction_text = pad.reaction_text.strip()[:48]
+        pad.reaction_duration = geometry.clamp(pad.reaction_duration, 0.4, 8.0)
+        pad.reaction_flash = bool(pad.reaction_flash)
+        return pad
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def default_soundboard_pads() -> list[SoundboardPad]:
+    """Return the 12 built-in studio soundboard pads with matched visual reactions."""
+    return [
+        SoundboardPad(
+            id="sb_airhorn", name="Airhorn", category="Hype", icon="🎺", color="#f97316",
+            sound_kind="builtin", sound_source="airhorn", volume=0.95,
+            reaction_kind="preset", reaction_preset="bass-shockwave",
+            reaction_emoji="🎺", reaction_duration=2.4, reaction_flash=True,
+        ),
+        SoundboardPad(
+            id="sb_applause", name="Applause", category="Hype", icon="👏", color="#22c55e",
+            sound_kind="builtin", sound_source="applause", volume=1.0,
+            reaction_kind="preset", reaction_preset="confetti-cannon",
+            reaction_emoji="👏", reaction_duration=3.2,
+        ),
+        SoundboardPad(
+            id="sb_victory", name="Victory", category="Hype", icon="🏆", color="#eab308",
+            sound_kind="builtin", sound_source="victory", volume=1.0,
+            reaction_kind="preset", reaction_preset="fireworks",
+            reaction_emoji="🏆", reaction_text="VICTORY!", reaction_duration=3.5,
+        ),
+        SoundboardPad(
+            id="sb_rimshot", name="Ba-Dum-Tss", category="Comedy", icon="🥁", color="#38bdf8",
+            sound_kind="builtin", sound_source="rimshot", volume=1.0,
+            reaction_kind="preset", reaction_preset="spotlight-flash",
+            reaction_emoji="🥁", reaction_text="BA-DUM-TSS!", reaction_duration=2.2,
+        ),
+        SoundboardPad(
+            id="sb_sad_trombone", name="Sad Trombone", category="Comedy", icon="😢", color="#6366f1",
+            sound_kind="builtin", sound_source="sad_trombone", volume=1.0,
+            reaction_kind="emoji-burst", reaction_emoji="😢 🎺", reaction_duration=3.0,
+        ),
+        SoundboardPad(
+            id="sb_vine_boom", name="Vine Boom", category="Comedy", icon="💥", color="#ef4444",
+            sound_kind="builtin", sound_source="vine_boom", volume=1.1,
+            reaction_kind="preset", reaction_preset="bass-shockwave",
+            reaction_emoji="💥", reaction_duration=1.8, reaction_flash=True,
+        ),
+        SoundboardPad(
+            id="sb_laugh_pop", name="Laugh Pop", category="Comedy", icon="😂", color="#f59e0b",
+            sound_kind="builtin", sound_source="laugh_pop", volume=1.0,
+            reaction_kind="emoji-burst", reaction_emoji="😂 🤣", reaction_duration=2.8,
+        ),
+        SoundboardPad(
+            id="sb_record_scratch", name="Record Scratch", category="Comedy", icon="💿", color="#ec4899",
+            sound_kind="builtin", sound_source="record_scratch", volume=1.0,
+            reaction_kind="screen-flash", reaction_emoji="💿", reaction_text="HOLD UP!",
+            reaction_duration=1.6, reaction_flash=True,
+        ),
+        SoundboardPad(
+            id="sb_laser_zap", name="Laser Zap", category="SFX", icon="⚡", color="#06b6d4",
+            sound_kind="builtin", sound_source="laser_zap", volume=0.95,
+            reaction_kind="preset", reaction_preset="stage-lightning",
+            reaction_emoji="⚡", reaction_duration=1.8, reaction_flash=True,
+        ),
+        SoundboardPad(
+            id="sb_level_up", name="Level Up", category="Alerts", icon="⭐", color="#a855f7",
+            sound_kind="builtin", sound_source="level_up", volume=1.0,
+            reaction_kind="preset", reaction_preset="party-streamers",
+            reaction_emoji="⭐", reaction_text="LEVEL UP!", reaction_duration=2.5,
+        ),
+        SoundboardPad(
+            id="sb_studio_ding", name="Studio Ding", category="Alerts", icon="🔔", color="#14b8a6",
+            sound_kind="builtin", sound_source="studio_ding", volume=1.0,
+            reaction_kind="callout-badge", reaction_emoji="🔔", reaction_text="ALERT",
+            reaction_duration=2.2,
+        ),
+        SoundboardPad(
+            id="sb_drama_sting", name="Drama Sting", category="SFX", icon="😱", color="#dc2626",
+            sound_kind="builtin", sound_source="drama_sting", volume=1.0,
+            reaction_kind="screen-flash", reaction_emoji="😱", reaction_text="PLOT TWIST!",
+            reaction_duration=2.2, reaction_flash=True,
+        ),
+    ]
+
+
+@dataclass
+class SoundboardConfig:
+    """Studio Soundboard & Animation Reactions settings."""
+
+    gain_db: float = 0.0
+    muted: bool = False
+    local_monitor: bool = False
+    reactions_enabled: bool = True
+    pads: list[SoundboardPad] = field(default_factory=default_soundboard_pads)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "SoundboardConfig":
+        if not isinstance(data, dict):
+            return cls()
+        cfg = _coerce_fields(cls, data, skip=("pads",))
+        cfg.gain_db = geometry.clamp(cfg.gain_db, -60.0, 20.0)
+        cfg.muted = bool(cfg.muted)
+        cfg.local_monitor = bool(cfg.local_monitor)
+        cfg.reactions_enabled = bool(cfg.reactions_enabled)
+        if "pads" in data and isinstance(data["pads"], list):
+            parsed: list[SoundboardPad] = []
+            seen: set[str] = set()
+            for entry in data["pads"]:
+                try:
+                    pad = SoundboardPad.from_dict(entry)
+                except (ValueError, TypeError):
+                    continue
+                if pad.id in seen:
+                    pad.id = new_id("pad")
+                seen.add(pad.id)
+                parsed.append(pad)
+            cfg.pads = parsed
+        else:
+            cfg.pads = default_soundboard_pads()
+        return cfg
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "gain_db": self.gain_db,
+            "muted": self.muted,
+            "local_monitor": self.local_monitor,
+            "reactions_enabled": self.reactions_enabled,
+            "pads": [pad.to_dict() for pad in self.pads],
+        }
+
+
 @dataclass
 class Project:
     name: str = "AnyCam project"
@@ -931,6 +1111,7 @@ class Project:
     editor: EditorConfig = field(default_factory=EditorConfig)
     motion: MotionConfig = field(default_factory=MotionConfig)
     guests: GuestConfig = field(default_factory=GuestConfig)
+    soundboard: SoundboardConfig = field(default_factory=SoundboardConfig)
     scenes: list[Scene] = field(default_factory=list)
     active_scene: str = ""
     # What loading had to drop or repair; never written back to the file.
@@ -955,6 +1136,7 @@ class Project:
             "editor": asdict(self.editor),
             "motion": asdict(self.motion),
             "guests": asdict(self.guests),
+            "soundboard": self.soundboard.to_dict(),
             "scenes": [s.to_dict() for s in self.scenes],
             "active_scene": self.active_scene,
         }
@@ -993,6 +1175,7 @@ class Project:
             editor=EditorConfig.from_dict(data.get("editor")),
             motion=MotionConfig.from_dict(data.get("motion")),
             guests=GuestConfig.from_dict(data.get("guests")),
+            soundboard=SoundboardConfig.from_dict(data.get("soundboard")),
             scenes=scenes,
             active_scene=active_scene,
         )

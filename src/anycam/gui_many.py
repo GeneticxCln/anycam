@@ -299,6 +299,7 @@ class ManyCamWindow(AnyCamWindow):
             ("broadcast", "Stream platforms (YouTube, Twitch, TikTok, Kick…)"),
             ("widgets", "Text & broadcast widgets"),
             ("music", "Music player & playlist"),
+            ("soundboard", "Soundboard & animation reactions"),
         )):
             btn = QPushButton()
             btn.setObjectName("railBtn")
@@ -566,6 +567,8 @@ class ManyCamWindow(AnyCamWindow):
         self._stream_inspector_index = side.addTab(self._stream_inspector_tab(), "Stream")
         self._widgets_inspector_index = side.addTab(self._widgets_tab(), "Widgets")
         self._music_inspector_index = side.addTab(self._music_tab(), "Music")
+        self._soundboard_inspector_index = side.addTab(self._soundboard_tab(), "SFX")
+        side.setTabToolTip(self._soundboard_inspector_index, "Soundboard & animation reactions")
         side.tabBar().setExpanding(True)
         side.tabBar().setDrawBase(False)
         self.side_tabs = side

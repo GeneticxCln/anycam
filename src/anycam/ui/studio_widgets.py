@@ -224,6 +224,11 @@ def studio_icon(name: str, color: str = "#cbd5e1", size: int = 20) -> QIcon:
         p.drawLine(pt(8.0, 9.2), pt(16.0, 9.2))
         p.drawLine(pt(12.0, 9.2), pt(12.0, 16.0))
         p.drawLine(pt(9.8, 16.0), pt(14.2, 16.0))
+    elif name == "soundboard":
+        # 3x3 Stream Deck soundboard pad grid
+        for r in range(3):
+            for c in range(3):
+                p.drawRoundedRect(rect(3.5 + c * 6.1, 3.5 + r * 6.1, 4.6, 4.6), 1.2 * u, 1.2 * u)
 
     p.end()
     return QIcon(pixmap)

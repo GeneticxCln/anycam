@@ -272,6 +272,9 @@ class DesktopMixin:
         }
         for index in range(1, 10):
             actions[f"scene-{index}"] = lambda i=index - 1: self.switch_scene(i)
+        for index in range(1, 13):
+            actions[f"soundboard-{index}"] = lambda i=index - 1: self.trigger_soundboard_index(i)
+        actions["soundboard-stop"] = self.stop_soundboard
         return actions
 
     def _shortcut_undo(self) -> None:

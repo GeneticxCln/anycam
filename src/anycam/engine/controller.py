@@ -159,6 +159,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         # no remove/add/layout operation can ever detach this pad.
         self._background_pad: Gst.Pad | None = None
         self._background_chain: SourceChain | None = None
+        self._reaction_pad: Gst.Pad | None = None
+        self._reaction_chain: SourceChain | None = None
+        self._reaction_overlay = None
         # A screen layer's pipewiresrc owns the portal stream: keep the chain
         # addressable so deleting the layer can hide its pad without tearing
         # the source down.  Re-adding then relinks that same source.
@@ -171,6 +174,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._preview_gate_deadline = 0.0
         self.media_volume: Gst.Element | None = None
         self.music_player = None
+        self.soundboard_volume: Gst.Element | None = None
+        self.soundboard_player = None
+        self._soundboard_src: Gst.Element | None = None
         self._layer_audio: dict[str, tuple] = {}
         self._audio_levels: dict[str, tuple[float, float, float]] = {}
         self._media_items: list[str] = []
@@ -260,6 +266,8 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
 
     def _abort_build(self) -> None:
         """Undo a failed build without disturbing a pool other engines share."""
+        self._stop_music_player()
+        self._stop_soundboard_player()
         self._run_chain_cleanup()
         self.chains.clear()
         for spec in list(self._specs):
@@ -505,6 +513,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
             ctrl = getattr(chain, "control", None)
             if ctrl is not None and hasattr(ctrl, "set_audio_level"):
                 ctrl.set_audio_level(name, peak, loud)
+        rx = getattr(self, "_reaction_overlay", None)
+        if rx is not None:
+            rx.set_audio_level(name, peak, loud)
 
     def pump(self, timeout_ms: int = 50) -> list[Gst.Message]:
         if self.bus is None:
@@ -512,6 +523,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self.poll_transition()
         if not self._stopping and not self._stopped:
             self.service_media()
+            self.service_reactions()
         messages: list[Gst.Message] = []
         deadline = time.monotonic() + timeout_ms / 1000.0
         while True:
@@ -586,6 +598,7 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
             return self.report.as_dict()
         self._stopping = True
         self._stop_music_player()
+        self._stop_soundboard_player()
         run = self._transition
         if run is not None:
             run.stop.set()                 # no pad is touched once teardown starts
@@ -700,6 +713,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._detached_screens.clear()
         self._background_pad = None
         self._background_chain = None
+        self._reaction_pad = None
+        self._reaction_chain = None
+        self._reaction_overlay = None
         self._audio_eos_pads.clear()
         self._layer_audio.clear()
         self.audio_mixer = None
@@ -713,6 +729,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self.desktop_volume = None
         self.media_volume = None
         self.music_player = None
+        self.soundboard_volume = None
+        self.soundboard_player = None
+        self._soundboard_src = None
         self._recorder_valve = None
         self._record_encoder = None
         self._record_sink = None

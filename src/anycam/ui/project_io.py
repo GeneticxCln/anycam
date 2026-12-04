@@ -517,3 +517,5 @@ class ProjectIOMixin:
             self._sync_dock_audio_controls()
         if hasattr(self, "_sync_music_ui"):
             self._sync_music_ui()
+        if hasattr(self, "_sync_soundboard_ui"):
+            self._sync_soundboard_ui()

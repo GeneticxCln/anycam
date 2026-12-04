@@ -203,6 +203,7 @@ class AudioMixin:
             self.report.audio_inputs.append(f"desktop:{desktop}")
 
         self._build_media_bed()
+        self._build_soundboard_audio()
         for layer in self.scene.layers:
             self.ensure_layer_audio(layer)
 
@@ -1090,6 +1091,12 @@ class AudioMixin:
                     player = getattr(self, "music_player", None)
                     if player is not None and hasattr(player, "set_master_monitor_active"):
                         player.set_master_monitor_active(True)
+                    sb_player = getattr(self, "soundboard_player", None)
+                    if sb_player is not None and hasattr(sb_player, "set_master_monitor_active"):
+                        sb_player.set_local_monitor(
+                            sb_player.local_monitor,
+                            master_monitor_active=True,
+                        )
                 else:
                     report.audio_monitor_error = "could not link the monitor output"
         if audio.virtual_mic:
@@ -1152,3 +1159,115 @@ class AudioMixin:
         player = getattr(self, "music_player", None)
         if player is not None:
             player.set_muted(muted)
+
+    # ------------------------------------------------------------- soundboard
+    def _build_soundboard_audio(self) -> None:
+        """Isolated polyphonic Soundboard player bridged via ``interaudiosrc``."""
+        from .. import soundboard
+
+        sb = self.project.soundboard
+        audio = self.project.audio
+        player = soundboard.SoundboardPlayer(
+            gain_db=float(sb.gain_db),
+            muted=bool(sb.muted),
+            local_monitor=bool(sb.local_monitor),
+            monitor_device=str(audio.monitor_device or ""),
+            desktop_device=self._effective_desktop_device(),
+        )
+        self.soundboard_player = player
+        if not soundboard.interaudio_available():
+            return
+        src = make(
+            "interaudiosrc", "soundboard_audio_src",
+            channel=player.channel,
+            buffer_time=60 * Gst.MSECOND,
+            latency_time=10 * Gst.MSECOND,
+        )
+        conv, vol, _level = self._mixer_input(
+            "soundboard", sb.gain_db, sb.muted, meter=True,
+        )
+        self._add(src)
+        self._link([src, conv])
+        self.soundboard_volume = vol
+        self._soundboard_src = src
+        src_pad = src.get_static_pad("src")
+        if src_pad is not None:
+            self._audio_eos_pads.append(src_pad)
+
+    def _stop_soundboard_player(self) -> None:
+        player = getattr(self, "soundboard_player", None)
+        if player is not None:
+            player.shutdown()
+
+    def trigger_soundboard_pad(self, pad) -> tuple[bool, bool]:
+        """Fire both audio and synchronized visual reaction for ``pad``.
+
+        Returns ``(audio_triggered, reaction_triggered)``. Never rebuilds the canvas.
+        """
+        audio_ok = False
+        reaction_ok = False
+        player = getattr(self, "soundboard_player", None)
+        if player is not None:
+            audio_ok = bool(player.trigger_pad(pad))
+        if getattr(self.project.soundboard, "reactions_enabled", True):
+            reaction_ok = bool(self.trigger_reaction_pad(pad))
+        return audio_ok, reaction_ok
+
+    def trigger_soundboard_by_id(self, pad_id_or_name: str) -> tuple[bool, bool]:
+        """Find a pad by id, 1-based index, or case-insensitive name and trigger it."""
+        query = str(pad_id_or_name or "").strip()
+        if not query:
+            return False, False
+        pads = self.project.soundboard.pads
+        target = None
+        for pad in pads:
+            if pad.id == query:
+                target = pad
+                break
+        if target is None and query.isdigit():
+            idx = int(query) - 1
+            if 0 <= idx < len(pads):
+                target = pads[idx]
+        if target is None:
+            low = query.lower()
+            for pad in pads:
+                if pad.name.strip().lower() == low or pad.sound_source.strip().lower() == low:
+                    target = pad
+                    break
+        if target is None:
+            return False, False
+        return self.trigger_soundboard_pad(target)
+
+    def stop_soundboard(self) -> None:
+        """Panic stop: silence all soundboard voices and clear all active visual reactions."""
+        player = getattr(self, "soundboard_player", None)
+        if player is not None:
+            player.stop_all()
+        self.clear_reactions()
+
+    def set_soundboard_gain(self, db: float) -> None:
+        self.project.soundboard.gain_db = max(-60.0, min(20.0, float(db)))
+        if getattr(self, "soundboard_volume", None) is not None:
+            self.soundboard_volume.set_property("volume", 10 ** (self.project.soundboard.gain_db / 20.0))
+        player = getattr(self, "soundboard_player", None)
+        if player is not None:
+            player.set_gain_db(self.project.soundboard.gain_db)
+
+    def set_soundboard_muted(self, muted: bool) -> None:
+        self.project.soundboard.muted = bool(muted)
+        if getattr(self, "soundboard_volume", None) is not None:
+            self.soundboard_volume.set_property("mute", bool(muted))
+        player = getattr(self, "soundboard_player", None)
+        if player is not None:
+            player.set_muted(bool(muted))
+
+    def set_soundboard_local_monitor(self, enabled: bool) -> None:
+        self.project.soundboard.local_monitor = bool(enabled)
+        player = getattr(self, "soundboard_player", None)
+        if player is not None:
+            player.set_local_monitor(
+                bool(enabled),
+                device=str(self.project.audio.monitor_device or ""),
+                desktop_device=self._effective_desktop_device(),
+                master_monitor_active=bool(self.report.audio_monitor),
+            )
