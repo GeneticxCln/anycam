@@ -288,6 +288,8 @@ class CameraMixin:
             # Swap each lost camera for its card on the running canvas: the
             # other sources, the recording and the virtual camera keep going.
             if all(self.engine.mark_layer_lost(layer_id) for layer_id in missing):
+                if hasattr(self, "_sync_guest_return_feeds"):
+                    self._sync_guest_return_feeds()
                 devices = ", ".join(sorted(set(missing.values())))
                 self._status(f"{devices} disconnected · placeholder shown; "
                              f"retrying in {self._camera_retry_ms / 1000:.1f}s")
@@ -418,6 +420,8 @@ class CameraMixin:
                 # not the placeholder card's accumulated frame count).
                 self._camera_reattached_at = {lid: 0 for lid in restored}
                 self._camera_watch.stop()
+            if hasattr(self, "_sync_guest_return_feeds"):
+                self._sync_guest_return_feeds()
             return
         self._quiet_engine_errors = True
         try:

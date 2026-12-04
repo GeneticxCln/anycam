@@ -86,11 +86,14 @@ def _layout_pixmap(preset, width: int = 72, height: int = 42, *,
                 2, 2)
     else:
         painter.setPen(Qt.PenStyle.NoPen)
+        inset = 1.0 if len(preset.boxes) >= 6 else 2.0
+        radius = 2 if len(preset.boxes) >= 6 else 3
         for index, (x, y, w, h) in enumerate(preset.boxes):
             painter.setBrush(QColor(active_accent) if index == 0 else QColor(secondary))
             painter.drawRoundedRect(
-                QRectF(x * width + 2, y * height + 2,
-                       max(2.0, w * width - 4), max(2.0, h * height - 4)), 3, 3)
+                QRectF(x * width + inset, y * height + inset,
+                       max(2.0, w * width - inset * 2.0), max(2.0, h * height - inset * 2.0)),
+                radius, radius)
     painter.end()
     return pixmap
 
@@ -109,6 +112,7 @@ def _scene_pixmap(scene, width: int = 84, height: int = 48, *,
         "screen": QColor("#7aa2f7"),
         "network": QColor("#f6c177"),
         "phone": QColor("#f6c177"),
+        "guest": QColor("#38bdf8"),
         "video": QColor("#bb9af7"),
         "test": QColor("#9ece6a"),
         "image": QColor("#7dcfff"),
@@ -334,6 +338,7 @@ class ManyCamWindow(AnyCamWindow):
         self.rail_audio_btn = _rail_action("audio", "Audio settings & mixer", lambda: self._open_settings(1))
         self.rail_draw_btn = _rail_action("draw", "Toggle whiteboard drawing", self._rail_toggle_draw, checkable=True)
         self.rail_phone_btn = _rail_action("phone", "Add phone camera (QR code)", lambda: self.add_layer("phone"))
+        self.rail_guest_btn = _rail_action("guests", "Invite remote guest (WebRTC)", self.open_remote_guests)
 
         rail_layout.addStretch(1)
         self.rail_settings_btn = _rail_action("settings", "All settings", lambda: self._open_settings())
@@ -1506,7 +1511,12 @@ class ManyCamWindow(AnyCamWindow):
         # failing to build the window.
         self._current_layout_key = (self.scene.layout if layout_preset(self.scene.layout)
                                     else "full")
-        grid = QGridLayout()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_inner = QWidget()
+        grid = QGridLayout(scroll_inner)
+        grid.setContentsMargins(0, 0, 4, 0)
         grid.setSpacing(6)
         self.layout_buttons: dict[str, QToolButton] = {}
         self._layout_group = QButtonGroup(page)
@@ -1528,8 +1538,9 @@ class ManyCamWindow(AnyCamWindow):
             self._layout_group.addButton(button, index)
             self.layout_buttons[preset.key] = button
             grid.addWidget(button, index // 2, index % 2)
-        layout.addLayout(grid)
-        layout.addStretch(1)
+        grid.setRowStretch((len(LAYOUT_PRESETS) + 1) // 2, 1)
+        scroll.setWidget(scroll_inner)
+        layout.addWidget(scroll, 1)
         button = (self.layout_buttons.get(self._current_layout_key)
                   or self.layout_buttons.get("full"))
         if button is not None:
@@ -1624,6 +1635,7 @@ class ManyCamWindow(AnyCamWindow):
                             ("Add video…", "video"),
                             ("Add image…", "image"),
                             ("Add phone camera (QR code)…", "phone"),
+                            ("Invite remote guest (WebRTC)…", "guest"),
                             ("Add network stream URL…", "network"),
                             ("Add test pattern", "test")):
             action = menu.addAction(label)

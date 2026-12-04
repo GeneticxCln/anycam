@@ -336,7 +336,7 @@ class AudioMixin:
         on ``phone_audio_channel(device_id)``.  Returns True when attached.
         """
         kind = getattr(layer, "kind", "")
-        if (self.audio_mixer is None or kind not in ("video", "phone")
+        if (self.audio_mixer is None or kind not in ("video", "phone", "guest")
                 or not layer.source or Gst.ElementFactory.find("interaudiosrc") is None):
             return False
         if layer.id in self._layer_audio:
@@ -345,6 +345,10 @@ class AudioMixin:
             from ..phone import phone_audio_channel
 
             channel = phone_audio_channel(layer.source)
+        elif kind == "guest":
+            from ..guests import guest_audio_channel
+
+            channel = guest_audio_channel(layer.source)
         else:
             spec = self._layer_specs.get(layer.id)
             if spec is None:
@@ -1012,6 +1016,45 @@ class AudioMixin:
         self.report.virtual_mic = vmic_output.description
         self.report.virtual_mic_error = ""
         return True
+
+    # ---------------------------------------------- guest return audio (mix-minus)
+    def ensure_guest_return_audio(self) -> bool:
+        """Tap the host's processed microphone onto ``GUEST_RETURN_AUDIO_CHANNEL``.
+
+        Because ``_mic_raw_tee`` sits upstream of both ``_content_mixer`` and
+        ``audio_mixer``, guest audio is strictly excluded (true mix-minus,
+        preventing any echo/feedback loop back to remote guests).
+        """
+        if self.pipeline is None or self._stopped:
+            return False
+        valve = getattr(self, "_guest_return_audio_valve", None)
+        if valve is not None:
+            valve.set_property("drop", False)
+            return True
+        tee = getattr(self, "_mic_raw_tee", None)
+        if tee is None or Gst.ElementFactory.find("interaudiosink") is None:
+            return False
+        from ..guests import GUEST_RETURN_AUDIO_CHANNEL
+
+        q = make("queue", "guest_ret_audio_q", max_size_buffers=4,
+                 max_size_bytes=0, max_size_time=0)
+        q.set_property("leaky", 2)
+        valve = make("valve", "guest_ret_audio_valve", drop=False)
+        conv = make("audioconvert", "guest_ret_audio_conv")
+        res = make("audioresample", "guest_ret_audio_res")
+        caps = caps_filter("audio/x-raw,format=F32LE,rate=48000,channels=2", "guest_ret_audio_caps")
+        sink = make("interaudiosink", "guest_ret_audio_sink",
+                    channel=GUEST_RETURN_AUDIO_CHANNEL, sync=False)
+        sink.set_property("async", False)
+        self._attach_tee_branch(tee, [q, valve, conv, res, caps, sink])
+        self._guest_return_audio_valve = valve
+        return True
+
+    def drop_guest_return_audio(self) -> None:
+        """Pause the host-to-guest mix-minus return audio tap without a rebuild."""
+        valve = getattr(self, "_guest_return_audio_valve", None)
+        if valve is not None:
+            valve.set_property("drop", True)
 
     def _build_audio_outputs(self, raw: Gst.Element) -> None:
         """The monitor (hear the mix) and the virtual microphone (other apps record it)."""

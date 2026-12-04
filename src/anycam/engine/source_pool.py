@@ -29,6 +29,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
 from .. import config
+from ..guests import GUEST_SIZE, guest_channel
 from ..phone import PHONE_SIZE, phone_channel
 from ..sources import (
     TEST_PATTERNS,
@@ -47,7 +48,7 @@ from ..sources import (
     video_size,
 )
 
-CAPTURE_KINDS = ("camera", "test", "video", "network", "screen", "phone")
+CAPTURE_KINDS = ("camera", "test", "video", "network", "screen", "phone", "guest")
 # A canvas rebuild releases every capture and immediately acquires it again.
 # Re-creating a screencast's pipewiresrc on a static window gives the rebuilt
 # canvas no frames until the window repaints, which is a black screen.  Keep a
@@ -302,6 +303,10 @@ def capture_spec(layer, canvas_w: int, canvas_h: int, fps: int, *,
         # A paired phone always arrives letterboxed into PHONE_SIZE, so the
         # layer's crop and fit hold across rotations and reconnects.
         return CaptureSpec("phone", layer.source, PHONE_SIZE[0], PHONE_SIZE[1], fps)
+    if kind == "guest":
+        # Remote WebRTC guests arrive letterboxed into GUEST_SIZE on their
+        # isolated intervideosink channel; disconnects never stall the canvas.
+        return CaptureSpec("guest", layer.source, GUEST_SIZE[0], GUEST_SIZE[1], fps)
     pattern = str(getattr(layer, "source", "") or "").strip().lower()
     if pattern not in TEST_PATTERNS:
         pattern = "ball"
@@ -956,6 +961,8 @@ class SourcePool:
             return self._screen(spec)
         if spec.kind == "phone":
             return self._phone(spec)
+        if spec.kind == "guest":
+            return self._guest(spec)
         raise RuntimeError(f"no capture pipeline for layer kind '{spec.kind}'")
 
     @staticmethod
@@ -1077,6 +1084,24 @@ class SourcePool:
         width, height = spec.width or PHONE_SIZE[0], spec.height or PHONE_SIZE[1]
         elements: list[Gst.Element] = [
             make("intervideosrc", channel=phone_channel(spec.source), timeout=Gst.SECOND),
+            caps_filter(f"video/x-raw,format=I420,width={width},height={height},"
+                        f"framerate={spec.fps}/1"),
+            make("videoconvert"),
+            caps_filter(f"video/x-raw,format=RGBA,width={width},height={height},"
+                        f"framerate={spec.fps}/1"),
+        ]
+        return _Built(elements, (width, height))
+
+    @staticmethod
+    def _guest(spec: CaptureSpec) -> _Built:
+        """Read a remote WebRTC guest's channel (fed by ``anycam.guests.webrtc``).
+
+        Until the guest's WebRTC stream arrives, and after they disconnect, the
+        channel delivers black frames without blocking or restarting the canvas.
+        """
+        width, height = spec.width or GUEST_SIZE[0], spec.height or GUEST_SIZE[1]
+        elements: list[Gst.Element] = [
+            make("intervideosrc", channel=guest_channel(spec.source), timeout=Gst.SECOND),
             caps_filter(f"video/x-raw,format=I420,width={width},height={height},"
                         f"framerate={spec.fps}/1"),
             make("videoconvert"),

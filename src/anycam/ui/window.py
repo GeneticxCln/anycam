@@ -19,6 +19,7 @@ from ..model import (Project)
 from ..engine.outputs.recorder import Recorder
 from ..engine.outputs.vcam import VcamOutput
 from ..pipeline import AnyCamEngine
+from ..guest_dialog import GuestEvents, RemoteGuestsDialog
 from ..phone_dialog import PhoneEvents, PhonePairDialog
 from ..pool import SourcePool
 from .. import frames as frames_library
@@ -45,12 +46,13 @@ from .outputs import OutputsMixin  # noqa: E402
 from .project_io import ProjectIOMixin  # noqa: E402
 from .engine_control import EngineMixin  # noqa: E402
 from .desktop import DesktopMixin  # noqa: E402
+from .guests import GuestsMixin  # noqa: E402
 from .phone import PhoneMixin  # noqa: E402
 from .widgets_panel import WidgetsPanelMixin  # noqa: E402
 from .music_panel import MusicPanelMixin  # noqa: E402
 
 
-class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, MusicPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, PhoneMixin,
+class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPanelMixin, DrawMixin, BackdropMixin, AudioPanelMixin, PlaylistMixin, OutputPanelMixin, WidgetsPanelMixin, MusicPanelMixin, SceneMixin, LayersMixin, UndoMixin, CameraMixin, ScreenMixin, OutputsMixin, ProjectIOMixin, EngineMixin, DesktopMixin, GuestsMixin, PhoneMixin,
                   QMainWindow):
     """The standalone studio window."""
 
@@ -96,6 +98,11 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
         self._phone_events = PhoneEvents(self)
         self._phone_events.event.connect(self._on_phone_event)
         self._phone_events.control.connect(self._phone_control_run)
+        # Remote Guests (two-way browser WebRTC studio sessions), started on first use.
+        self._guest_service = None
+        self._guest_dialog: RemoteGuestsDialog | None = None
+        self._guest_events = GuestEvents(self)
+        self._guest_events.event.connect(self._on_guest_event)
         # Desktop integration (tray icon, portal global shortcuts); started by
         # run_gui for the real window, never for tests or screenshots.
         self._tray = None
@@ -328,6 +335,7 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
             ("Add native desktop share…", "screen"),
             ("Add a different desktop share…", "screen-new"),
             ("Add phone camera (QR code)…", "phone"),
+            ("Invite remote guest (WebRTC)…", "guest"),
             ("Add network stream URL…", "network"),
             ("Add text…", "text"),
             ("Add scrolling ticker…", "ticker"),
@@ -430,7 +438,7 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
                          "Distort", "Retro TV", "Touch-up", "Packs", "Frames", "Shapes",
                          *FRAME_GROUPS, "Animations", "Emoji rain")
 
-    _CAPTURE_KINDS = ("camera", "screen", "video", "network", "phone", "test")
+    _CAPTURE_KINDS = ("camera", "screen", "video", "network", "phone", "guest", "test")
 
     def _append_log_line(self, _line: str) -> None:
         """GUI-thread sink for log_event(); overridden by windows with a log view."""

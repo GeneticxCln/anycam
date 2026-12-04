@@ -183,6 +183,8 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._record_encoder: Gst.Element | None = None
         self._record_plan: EncoderPlan | None = None
         self._vcam_valve: Gst.Element | None = None
+        self._guest_return_video_valve: Gst.Element | None = None
+        self._guest_return_audio_valve: Gst.Element | None = None
         self._probe_id = 0
         self._frame_counter = None
         self._frame_count = 0
@@ -608,7 +610,8 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
             # A closed valve drops events too, EOS included, so a detached recorder
             # or vcam tap made the wait below run to its full timeout on every
             # later rebuild.  Nothing consumes those taps any more; let EOS through.
-            for valve in (self._recorder_valve, self._vcam_valve):
+            for valve in (self._recorder_valve, self._vcam_valve,
+                          self._guest_return_video_valve, self._guest_return_audio_valve):
                 if valve is not None:
                     valve.set_property("drop", False)
             output_pad = self.compositor.get_static_pad("src") if self.compositor else None

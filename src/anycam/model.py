@@ -881,12 +881,56 @@ def normalize_output(output: "OutputConfig", warnings: list[str] | None = None) 
 
 
 @dataclass
+class GuestConfig:
+    """Remote Guests (browser-based two-way WebRTC) settings."""
+
+    port: int = 8444
+    public_url: str = ""
+    stun_url: str = (
+        "stun:stun.l.google.com:19302, "
+        "stun:stun1.l.google.com:19302, "
+        "stun:stun.cloudflare.com:3478"
+    )
+    turn_url: str = ""
+    turn_username: str = ""
+    turn_credential: str = ""
+    ice_transport_policy: str = "all"   # "all" | "relay"
+    invite_ttl_minutes: int = 60
+    max_guests: int = 4
+    return_video: str = "camera"        # "camera" | "canvas" | "off"
+    return_audio: bool = True
+    panel_audio: bool = True            # True -> N-1 mix-minus (guests hear each other + host)
+    auto_add_layer: bool = True
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "GuestConfig":
+        cfg = _coerce_fields(cls, data)
+        cfg.port = 0 if cfg.port == 0 else max(1024, min(65535, int(cfg.port)))
+        cfg.public_url = str(cfg.public_url or "").strip().rstrip("/")[:256]
+        cfg.stun_url = str(cfg.stun_url or "").strip()[:512]
+        cfg.turn_url = str(cfg.turn_url or "").strip()[:512]
+        cfg.turn_username = str(cfg.turn_username or "").strip()[:128]
+        cfg.turn_credential = credentials.reveal(str(cfg.turn_credential or ""))
+        pol = str(cfg.ice_transport_policy or "all").strip().lower()
+        cfg.ice_transport_policy = pol if pol in ("all", "relay") else "all"
+        cfg.invite_ttl_minutes = max(1, min(1440, int(cfg.invite_ttl_minutes)))
+        cfg.max_guests = max(1, min(8, int(cfg.max_guests)))
+        rv = str(cfg.return_video or "camera").strip().lower()
+        cfg.return_video = rv if rv in ("camera", "canvas", "off") else "camera"
+        cfg.return_audio = bool(cfg.return_audio)
+        cfg.panel_audio = bool(cfg.panel_audio)
+        cfg.auto_add_layer = bool(cfg.auto_add_layer)
+        return cfg
+
+
+@dataclass
 class Project:
     name: str = "AnyCam project"
     output: OutputConfig = field(default_factory=OutputConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     editor: EditorConfig = field(default_factory=EditorConfig)
     motion: MotionConfig = field(default_factory=MotionConfig)
+    guests: GuestConfig = field(default_factory=GuestConfig)
     scenes: list[Scene] = field(default_factory=list)
     active_scene: str = ""
     # What loading had to drop or repair; never written back to the file.
@@ -910,6 +954,7 @@ class Project:
             "audio": asdict(self.audio),
             "editor": asdict(self.editor),
             "motion": asdict(self.motion),
+            "guests": asdict(self.guests),
             "scenes": [s.to_dict() for s in self.scenes],
             "active_scene": self.active_scene,
         }
@@ -947,6 +992,7 @@ class Project:
             audio=AudioConfig.from_dict(data.get("audio")),
             editor=EditorConfig.from_dict(data.get("editor")),
             motion=MotionConfig.from_dict(data.get("motion")),
+            guests=GuestConfig.from_dict(data.get("guests")),
             scenes=scenes,
             active_scene=active_scene,
         )
@@ -1205,8 +1251,15 @@ def protected_project(data: dict[str, Any]) -> dict[str, Any]:
                 copy["stream_key"] = credentials.protect_value(copy["stream_key"], label=label)
             safe_targets.append(copy)
         output["stream_targets"] = safe_targets
-    return dict(data, output=output,
-                scenes=[protected_scene(scene) for scene in data.get("scenes", [])])
+    guests = dict(data.get("guests", {})) if isinstance(data.get("guests"), dict) else None
+    if guests is not None and isinstance(guests.get("turn_credential"), str) and guests["turn_credential"]:
+        guests["turn_credential"] = credentials.protect_value(
+            guests["turn_credential"], label="AnyCam TURN credential")
+    out_dict = dict(data, output=output,
+                    scenes=[protected_scene(scene) for scene in data.get("scenes", [])])
+    if guests is not None:
+        out_dict["guests"] = guests
+    return out_dict
 
 
 def save_scene_preset(scene: Scene, directory: str | Path) -> Path:

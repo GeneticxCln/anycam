@@ -43,15 +43,21 @@ def test_impossible_gaps_collapse_instead_of_overlapping():
             assert 0.0 <= y and y + h <= 1.000001
 
 
-def test_presets_cover_one_to_four_cameras_and_picture_in_picture():
+def test_presets_cover_one_to_eight_cameras_and_picture_in_picture():
     by_key = {preset.key: preset for preset in LAYOUT_PRESETS}
     assert list(by_key) == ["full", "split-2", "three-up", "three-across",
-                            "grid-2x2", "pip", "tiktok", "tiktok-split"]
+                            "grid-2x2", "grid-3x2", "spotlight-6",
+                            "grid-4x2", "spotlight-8",
+                            "pip", "tiktok", "tiktok-split"]
     assert by_key["full"].cells == 1
     assert by_key["split-2"].cells == 2
     assert by_key["three-up"].cells == 3
     assert by_key["three-across"].cells == 3
     assert by_key["grid-2x2"].cells == 4
+    assert by_key["grid-3x2"].cells == 6
+    assert by_key["spotlight-6"].cells == 6
+    assert by_key["grid-4x2"].cells == 8
+    assert by_key["spotlight-8"].cells == 8
     assert by_key["pip"].cells == 2
     assert by_key["tiktok"].cells == 1
     assert by_key["tiktok"].canvas_size == (1080, 1920)
@@ -61,6 +67,23 @@ def test_presets_cover_one_to_four_cameras_and_picture_in_picture():
     assert by_key["tiktok-split"].is_vertical is True
     assert layout_preset("nope") is None
     assert layout_preset("") is None
+
+
+def test_x6_and_x8_layouts_have_zero_overlap_and_include_guest_layers():
+    for key, expected in (("grid-3x2", 6), ("spotlight-6", 6), ("grid-4x2", 8), ("spotlight-8", 8)):
+        preset = layout_preset(key)
+        assert preset is not None and preset.cells == expected
+        # No two cells in any x6/x8 grid or spotlight layout may overlap!
+        for i, (x1, y1, w1, h1) in enumerate(preset.boxes):
+            for x2, y2, w2, h2 in preset.boxes[i + 1:]:
+                ox = min(x1 + w1, x2 + w2) - max(x1, x2)
+                oy = min(y1 + h1, y2 + h2) - max(y1, y2)
+                assert ox <= 1e-5 or oy <= 1e-5, f"{key} boxes overlap"
+        # Remote guest layers participate directly in layout arrangement
+        scene = _scene(["camera"] + ["guest"] * (expected - 1))
+        arranged = arrange(scene, preset)
+        assert len(arranged) == expected
+        assert [layer.box for layer in arranged] == list(preset.boxes)
 
 
 def test_every_preset_stays_inside_the_canvas():

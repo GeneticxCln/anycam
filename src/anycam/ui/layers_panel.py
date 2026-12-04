@@ -256,7 +256,7 @@ class LayersMixin:
                    ("Text", "text"), ("Logo", "logo"),
                    ("Image", "image"), ("Video file", "video"),
                    ("Screen", "screen"), ("Phone camera", "phone"),
-                   ("Network URL", "network"),
+                   ("Remote Guest", "guest"), ("Network URL", "network"),
                    ("Ticker", "ticker"), ("Lower third", "lower_third"),
                    ("Clock", "clock"), ("Timer", "timer"),
                    ("Animated GIF", "gif"), ("Web page", "web"),
@@ -482,6 +482,19 @@ class LayersMixin:
                     return existing
             layer = Layer(new_id("layer"), "phone", name, source=source,
                           box=box or (0.0, 0.0, 1.0, 1.0), z=0)
+        elif kind == "guest":
+            if not source:
+                self.open_remote_guests()
+                return None
+            self._guest_link(quiet=True)
+            name = f"{self._guest_display_name(source)} (Guest)"
+            for existing in self.scene.layers:
+                if existing.kind == "guest" and existing.source == source:
+                    self.preview.select_layer(existing.id)
+                    self._status(f"{existing.name} is already in this scene")
+                    return existing
+            layer = Layer(new_id("layer"), "guest", name, source=source,
+                          box=box or (0.56, 0.06, 0.40, 0.40), z=0)
         elif kind == "game":
             from .. import game_capture
 
@@ -633,9 +646,9 @@ class LayersMixin:
                         pass
             else:
                 needs_mixer = False
-                if (layer.kind in ("video", "phone")
+                if (layer.kind in ("video", "phone", "guest")
                         and getattr(self.engine, "audio_mixer", None) is None):
-                    if layer.kind == "phone":
+                    if layer.kind in ("phone", "guest"):
                         needs_mixer = True
                     else:
                         from .. import sources as _sources
@@ -932,7 +945,7 @@ class LayersMixin:
 
     def _layer_volume_changed(self, _value=None) -> None:
         layer = self.preview.selected_layer()
-        if layer is None or layer.kind not in ("video", "phone"):
+        if layer is None or layer.kind not in ("video", "phone", "guest"):
             return
         layer.volume = self.layer_volume_slider.value() / 100.0
         layer.muted = self.layer_mute_check.isChecked()
@@ -942,7 +955,7 @@ class LayersMixin:
             self.engine.set_layer_volume(layer.id, layer.volume, layer.muted)
 
     def _sync_layer_volume(self, layer: Layer | None) -> None:
-        has_audio = layer is not None and layer.kind in ("video", "phone")
+        has_audio = layer is not None and layer.kind in ("video", "phone", "guest")
         for widget in (self.layer_volume_slider, self.layer_mute_check):
             widget.blockSignals(True)
             widget.setEnabled(has_audio)

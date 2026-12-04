@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 # Layers that can fill a layout slot.  Overlays (text, logo, playlist) keep
 # their own position, so a title stays a title.
-GRID_KINDS = ("camera", "screen", "video", "network", "phone", "test")
+GRID_KINDS = ("camera", "screen", "video", "network", "phone", "guest", "test")
 
 # Gutter between adjacent slots, as a fraction of the canvas.
 GRID_GAP = 0.012
@@ -87,6 +87,51 @@ def _three_up() -> tuple[Box, ...]:
     )
 
 
+def _spotlight_6() -> tuple[Box, ...]:
+    """Six 16:9 slots: one large 2×2 stage top-left, two right, three bottom."""
+    cell_w, col_gap = _axis(1.0, 3, GRID_GAP)
+    cell_h, row_gap = _axis(1.0, 3, GRID_GAP)
+    main_w = round(cell_w * 2.0 + col_gap, 6)
+    main_h = round(cell_h * 2.0 + row_gap, 6)
+    c1 = round(cell_w + col_gap, 6)
+    c2 = round(2.0 * (cell_w + col_gap), 6)
+    r1 = round(cell_h + row_gap, 6)
+    r2 = round(2.0 * (cell_h + row_gap), 6)
+    cw, ch = round(cell_w, 6), round(cell_h, 6)
+    return (
+        (0.0, 0.0, main_w, main_h),     # 1 large featured host/presenter
+        (c2, 0.0, cw, ch),              # top-right
+        (c2, r1, cw, ch),               # mid-right
+        (0.0, r2, cw, ch),              # bottom-left
+        (c1, r2, cw, ch),               # bottom-center
+        (c2, r2, cw, ch),               # bottom-right
+    )
+
+
+def _spotlight_8() -> tuple[Box, ...]:
+    """Eight slots: one large stage top-left, two stacked right, five along bottom."""
+    col4_w, col4_gap = _axis(1.0, 4, GRID_GAP)
+    row3_h, row3_gap = _axis(1.0, 3, GRID_GAP)
+    main_w = round(col4_w * 3.0 + col4_gap * 2.0, 6)
+    main_h = round(row3_h * 2.0 + row3_gap, 6)
+    right_x = round(main_w + col4_gap, 6)
+    r1 = round(row3_h + row3_gap, 6)
+    r2 = round(2.0 * (row3_h + row3_gap), 6)
+    rw, rh = round(col4_w, 6), round(row3_h, 6)
+    bot_w, bot_gap = _axis(1.0, 5, GRID_GAP)
+    bw = round(bot_w, 6)
+    bottom = tuple(
+        (round(idx * (bot_w + bot_gap), 6), r2, bw, rh)
+        for idx in range(5)
+    )
+    return (
+        (0.0, 0.0, main_w, main_h),     # 1 large featured stage
+        (right_x, 0.0, rw, rh),         # top-right
+        (right_x, r1, rw, rh),          # mid-right
+        *bottom,                        # 5 bottom strip tiles
+    )
+
+
 LAYOUT_PRESETS = (
     LayoutPreset("full", "1 camera · full screen",
                  ((0.0, 0.0, 1.0, 1.0),), short="1 cam"),
@@ -98,6 +143,14 @@ LAYOUT_PRESETS = (
                  tuple(grid_boxes(3, 1)), short="3 cams"),
     LayoutPreset("grid-2x2", "4 cameras · 2×2 grid",
                  tuple(grid_boxes(2, 2)), short="2×2"),
+    LayoutPreset("grid-3x2", "6 cameras · 3×2 grid",
+                 tuple(grid_boxes(3, 2)), short="6× (3×2)"),
+    LayoutPreset("spotlight-6", "6 cameras · 1 main + 5 guests", _spotlight_6(),
+                 short="6× main"),
+    LayoutPreset("grid-4x2", "8 cameras · 4×2 grid",
+                 tuple(grid_boxes(4, 2)), short="8× (4×2)"),
+    LayoutPreset("spotlight-8", "8 cameras · 1 main + 7 guests", _spotlight_8(),
+                 short="8× main"),
     LayoutPreset("pip", "Big + small camera (picture in picture)",
                  ((0.0, 0.0, 1.0, 1.0), (0.66, 0.60, 0.32, 0.38)), short="PiP"),
     LayoutPreset("tiktok", "TikTok · 9:16 vertical full screen",

@@ -175,6 +175,8 @@ class EngineMixin:
                 self._recover_vcam()
             if self.vcam_on and hasattr(self, "_sync_extra_vcams"):
                 self._sync_extra_vcams()
+            if hasattr(self, "_sync_guest_return_feeds"):
+                self._sync_guest_return_feeds()
         except Exception as exc:  # noqa: BLE001
             failed = self.engine if self.engine is not None else candidate
             self.engine = None
@@ -354,6 +356,7 @@ class EngineMixin:
             ("virtual microphone", lambda: self._finish_vmic_output() if hasattr(self, "_finish_vmic_output") else None),
             ("virtual speaker", lambda: self._finish_vspeaker_bus() if hasattr(self, "_finish_vspeaker_bus") else None),
             ("phone link", self._stop_phone_link),
+            ("remote guests", lambda: self._stop_guest_link() if hasattr(self, "_stop_guest_link") else None),
             ("desktop integration", self._stop_desktop_integration),
             ("source pool", lambda: self._run_with_ui(self._source_pool.stop, allow_closing=True)),
             ("restore bypassed effects", lambda: self.restore_bypassed_effects(restart=False)

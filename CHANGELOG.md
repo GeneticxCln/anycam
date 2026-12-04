@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.12.0 - 2026-12-04
+
+- **Remote Guests — Browser-Based Two-Way Live Video & Audio (WebRTC):**
+  - Added a complete native multi-guest WebRTC studio (`src/anycam/guests/`) using GStreamer `webrtcbin` with zero new Python dependencies: hosts generate expiring 192-bit invite links, preview and accept/reject guests in a waiting room (`RemoteGuestsDialog`), and receive each guest as a native `kind="guest"` AnyCam source (independent positioning, scaling, cropping, effects, overlays, visibility, and mixer volume/mute with **zero canvas rebuild** on join, reconnect, or disconnect).
+  - Added a zero-install browser studio page (`/guest`) with pre-join green room (display name, camera/mic/quality pickers, live preview + mic level bar, permission-denial & invalid/expired link recovery), waiting lobby, live two-way stage (host feed + self PiP + mic/cam toggles + live in-stage **Devices** switcher using `RTCRtpSender.replaceTrack()` + automatic ICE restart).
+  - Added **1x Shared Return-Video Encoder** (`SharedReturnVideoEncoder`, encoding host return video once into VP8 for all VP8 guests) and **True Per-Guest N-1 Panel Audio Mix-Minus** (`MixMinusAudioHub`, letting guests hear the host and each other with zero self-echo), plus live host-dialog preview thumbnails and automatic host-camera unplug fallback.
+  - Hardened signaling security & recovery: TLS ≥ 1.2 + CSP + CSRF cross-origin guard + SDP/ICE input validation, keyring-protected TURN credentials, multi-STUN/TURN/TURNS & Force TURN Relay mode, 1-click **Free Public HTTPS Tunnel** helper (`cloudflared` / `tailscale`), waiting-room auto-expiry, immediate bearer revocation on reject/disconnect, single-SSE-per-guest cap, and a 30 s network-drop reconnect grace window + media-stall watchdog.
+- **New `x6` and `x8` Multi-Camera / Multi-Guest Layouts:**
+  - Added 4 new layouts in `src/anycam/layouts.py`: **`grid-3x2`** (`6× (3×2)`), **`spotlight-6`** (`6× main` — 1 large 16:9 stage + 5 guests), **`grid-4x2`** (`8× (4×2)`), and **`spotlight-8`** (`8× main` — 1 large stage + 7 guests), with `"guest"` included in `GRID_KINDS` so accepted remote guests snap directly into open layout slots.
+
 ## 1.11.2 - 2026-12-04
 
 - **Hotfix for v1.11.1 Regressions:**

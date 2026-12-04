@@ -106,6 +106,12 @@ def studio_icon(name: str, color: str = "#cbd5e1", size: int = 20) -> QIcon:
     elif name == "phone":
         p.drawRoundedRect(rect(6.5, 2.8, 11, 18.4), 2.2 * u, 2.2 * u)
         p.drawLine(pt(10.5, 18.2), pt(13.5, 18.2))
+    elif name == "guests":
+        # Two-person remote guest silhouette + link dot
+        p.drawEllipse(rect(5.5, 4.5, 5.2, 5.2))
+        p.drawArc(rect(2.8, 11.2, 10.6, 8.6), 0, 180 * 16)
+        p.drawEllipse(rect(13.8, 5.8, 4.4, 4.4))
+        p.drawArc(rect(12.2, 11.8, 8.6, 7.6), 0, 180 * 16)
     elif name == "settings":
         # Clean gear
         p.drawEllipse(rect(8.8, 8.8, 6.4, 6.4))

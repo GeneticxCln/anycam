@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnyCam — Remote Guest Studio</title>
+  <link rel="stylesheet" href="/guest.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" id="brand-dot"></span>
+      <span class="brand-name">AnyCam</span>
+      <span class="brand-tag">Remote Guest</span>
+    </div>
+    <div class="status-pill" id="status-pill">Ready</div>
+  </header>
+
+  <main class="container">
+    <!-- Invalid / expired / disconnected screen -->
+    <section class="card center-card" id="error-view" hidden>
+      <div class="icon-circle error-icon">!</div>
+      <h1 id="error-title">Invitation unavailable</h1>
+      <p id="error-message" class="muted">This invitation link is invalid or has expired.</p>
+      <div class="actions">
+        <button id="error-retry-btn" class="btn secondary" hidden>Try again</button>
+      </div>
+    </section>
+
+    <!-- Pre-join Green Room / Lobby -->
+    <section class="lobby-grid" id="lobby-view" hidden>
+      <div class="card preview-card">
+        <div class="video-frame">
+          <video id="lobby-video" autoplay playsinline muted></video>
+          <div class="video-overlay" id="lobby-video-off" hidden>
+            <span>Camera is off</span>
+          </div>
+          <div class="mic-meter-wrap" title="Microphone level">
+            <div class="mic-meter-bar" id="mic-meter-bar"></div>
+          </div>
+        </div>
+        <div class="preview-controls">
+          <button id="lobby-cam-btn" class="btn toggle active" type="button">Camera On</button>
+          <button id="lobby-mic-btn" class="btn toggle active" type="button">Mic On</button>
+          <button id="lobby-retry-media-btn" class="btn secondary" type="button" hidden>Retry Devices</button>
+        </div>
+        <div class="notice warning" id="media-error-box" hidden></div>
+      </div>
+
+      <div class="card join-card">
+        <h1>Join AnyCam Studio</h1>
+        <p class="muted">Preview your camera and microphone, enter your display name, then join the host's waiting room.</p>
+
+        <label class="field">
+          <span>Display name</span>
+          <input id="guest-name" type="text" maxlength="48" placeholder="Your name" autocomplete="name">
+        </label>
+
+        <label class="field">
+          <span>Camera</span>
+          <select id="cam-select"></select>
+        </label>
+
+        <label class="field">
+          <span>Microphone</span>
+          <select id="mic-select"></select>
+        </label>
+
+        <label class="field">
+          <span>Video quality</span>
+          <select id="quality-select">
+            <option value="720" selected>HD 720p (Recommended)</option>
+            <option value="1080">Full HD 1080p</option>
+            <option value="480">SD 480p (Low bandwidth)</option>
+          </select>
+        </label>
+
+        <div class="notice error" id="join-error-box" hidden></div>
+
+        <button id="join-btn" class="btn primary full" type="button">Join Studio Session</button>
+        <p class="hint">Your stream is sent directly to the host only after they accept you.</p>
+      </div>
+    </section>
+
+    <!-- Waiting for host approval -->
+    <section class="card center-card" id="waiting-view" hidden>
+      <div class="spinner"></div>
+      <h1>Waiting for host to admit you…</h1>
+      <p class="muted" id="waiting-subtitle">The host has been notified. Keep this tab open.</p>
+      <div class="waiting-preview">
+        <video id="waiting-video" autoplay playsinline muted></video>
+      </div>
+      <div class="actions">
+        <button id="cancel-wait-btn" class="btn danger" type="button">Cancel &amp; Leave</button>
+      </div>
+    </section>
+
+    <!-- Live Two-Way Stage -->
+    <section class="stage-wrap" id="stage-view" hidden>
+      <div class="stage-video-area">
+        <video id="host-video" autoplay playsinline></video>
+        <div class="video-overlay" id="host-video-placeholder">
+          <span id="host-placeholder-text">Connecting to host camera…</span>
+        </div>
+
+        <div class="host-badges" id="host-badges">
+          <span class="badge" id="badge-host-muted-audio" hidden>Host muted your audio</span>
+          <span class="badge" id="badge-host-muted-video" hidden>Host hid your video</span>
+        </div>
+
+        <button id="unmute-host-btn" class="btn primary floating-unmute" type="button" hidden>
+          Click to hear host audio
+        </button>
+
+        <div class="self-pip">
+          <video id="self-pip-video" autoplay playsinline muted></video>
+          <div class="pip-label" id="pip-label">You</div>
+        </div>
+      </div>
+
+      <div class="stage-bar">
+        <div class="bar-group">
+          <button id="stage-mic-btn" class="btn toggle active" type="button">Mic On</button>
+          <button id="stage-cam-btn" class="btn toggle active" type="button">Camera On</button>
+          <button id="stage-devices-btn" class="btn secondary" type="button">Devices</button>
+        </div>
+        <div class="bar-group">
+          <span class="conn-meta" id="conn-meta">ICE: connecting</span>
+          <button id="reconnect-btn" class="btn secondary" type="button">Reconnect</button>
+          <button id="leave-btn" class="btn danger" type="button">Leave</button>
+        </div>
+      </div>
+
+      <div class="card stage-devices-panel" id="stage-devices-panel" hidden>
+        <div class="devices-grid">
+          <label class="field">
+            <span>Camera (live switch)</span>
+            <select id="stage-cam-select"></select>
+          </label>
+          <label class="field">
+            <span>Microphone (live switch)</span>
+            <select id="stage-mic-select"></select>
+          </label>
+          <label class="field">
+            <span>Quality</span>
+            <select id="stage-quality-select">
+              <option value="720" selected>HD 720p</option>
+              <option value="1080">Full HD 1080p</option>
+              <option value="480">SD 480p</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/guest.js" defer></script>
+</body>
+</html>

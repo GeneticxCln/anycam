@@ -628,3 +628,5 @@ class SceneMixin:
         self.preview.layer_sizes = self.engine.source_sizes()
         self._source_status = ()
         self._update_canvas_note()
+        if hasattr(self, "_sync_guest_return_feeds"):
+            self._sync_guest_return_feeds()

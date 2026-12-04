@@ -975,7 +975,7 @@ def _fit_transformed(chain: SourceChain, src_w: int, src_h: int, width: int,
 
 # Sources that pace themselves (a clock-driven capture), as opposed to a
 # frozen image or a generated card that must be paced by back-pressure.
-LIVE_KINDS = frozenset({"camera", "screen", "phone", "network"})
+LIVE_KINDS = frozenset({"camera", "screen", "phone", "guest", "network"})
 
 
 def _finish_chain(chain: SourceChain, width: int, height: int, fps: int, *,

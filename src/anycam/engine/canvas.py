@@ -255,6 +255,68 @@ class CanvasMixin:
             caps.set_property("caps", Gst.Caps.from_string(text))
         return True
 
+    def ensure_guest_return_video(self, mode: str = "camera") -> str:
+        """Provide the host's return video channel for remote guests without rebuilding.
+
+        * ``"camera"``: returns the active host webcam's ``SourcePool`` channel
+          directly (zero extra decode/encode, and the guest sees the host's own
+          camera instead of an echo of themselves in the composed scene).  Falls
+          back to the composed canvas tap when no physical camera is active.
+        * ``"canvas"``: taps ``self.tee`` into ``GUEST_RETURN_VIDEO_CHANNEL``.
+        * ``"off"``: closes the return video valve so zero CPU is spent.
+        """
+        from ..guests import GUEST_RETURN_FPS, GUEST_RETURN_SIZE, GUEST_RETURN_VIDEO_CHANNEL
+
+        chosen = (mode or "camera").strip().lower()
+        valve = getattr(self, "_guest_return_video_valve", None)
+        if chosen == "off":
+            if valve is not None:
+                valve.set_property("drop", True)
+            return GUEST_RETURN_VIDEO_CHANNEL
+        if chosen == "camera" and self.pipeline is not None and not self._stopped:
+            for layer in self.scene.layers:
+                if (layer.kind == "camera" and layer.visible
+                        and layer.id not in self.skip_layers
+                        and layer.id in self._layer_specs):
+                    if valve is not None:
+                        valve.set_property("drop", True)
+                    return self.pool.channel_for(self._layer_specs[layer.id])
+        # Canvas tap (either explicitly requested or fallback when no host camera layer is live)
+        if self.pipeline is None or self.tee is None or self._stopped:
+            return GUEST_RETURN_VIDEO_CHANNEL
+        if valve is not None:
+            valve.set_property("drop", False)
+            return GUEST_RETURN_VIDEO_CHANNEL
+        if Gst.ElementFactory.find("intervideosink") is None:
+            return GUEST_RETURN_VIDEO_CHANNEL
+        w, h = GUEST_RETURN_SIZE
+        fps = min(self.fps, GUEST_RETURN_FPS)
+        q = make("queue", "guest_ret_video_q", max_size_buffers=2,
+                 max_size_bytes=0, max_size_time=0)
+        q.set_property("leaky", 2)
+        valve = make("valve", "guest_ret_video_valve", drop=False)
+        conv = make("videoconvert", "guest_ret_video_conv")
+        scale = make("videoscale", "guest_ret_video_scale", add_borders=True)
+        rate = make("videorate", "guest_ret_video_rate")
+        caps = caps_filter(
+            f"video/x-raw,format=I420,width={w},height={h},"
+            f"pixel-aspect-ratio=1/1,framerate={fps}/1",
+            "guest_ret_video_caps",
+        )
+        sink = make("intervideosink", "guest_ret_video_sink",
+                    channel=GUEST_RETURN_VIDEO_CHANNEL, sync=False)
+        sink.set_property("async", False)
+        self._attach_tee_branch(
+            self.tee, [q, valve, conv, scale, rate, caps, sink], count_branch=True)
+        self._guest_return_video_valve = valve
+        return GUEST_RETURN_VIDEO_CHANNEL
+
+    def drop_guest_return_video(self) -> None:
+        """Pause the canvas return-video tap when no remote guests are connected."""
+        valve = getattr(self, "_guest_return_video_valve", None)
+        if valve is not None:
+            valve.set_property("drop", True)
+
     def _build_preview(self) -> None:
         if self.preview_gl_sink is not None and self._build_gl_preview():
             self.preview_backend = "gpu"
