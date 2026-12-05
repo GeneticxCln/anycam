@@ -283,7 +283,10 @@ async function populateDeviceSelectors() {
   }
 }
 
+let openMediaSeq = 0;
+
 async function openLocalMedia() {
+  const seq = ++openMediaSeq;
   ui.mediaErrorBox.hidden = true;
   ui.lobbyRetryMediaBtn.hidden = true;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -313,25 +316,30 @@ async function openLocalMedia() {
   }
 
   stopLocalStream();
+  let stream = null;
+  let notice = "";
+  let nextMic = micEnabled;
+  let nextCam = camEnabled;
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({
+    stream = await navigator.mediaDevices.getUserMedia({
       video: videoConstraint,
       audio: audioConstraint,
     });
   } catch (err) {
+    if (seq !== openMediaSeq) return false;
     // Fallback: try video-only if mic failed, or audio-only if camera failed.
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
-      micEnabled = false;
-      ui.mediaErrorBox.textContent = "Microphone unavailable — continuing with camera only. (" + describeMediaError(err) + ")";
-      ui.mediaErrorBox.hidden = false;
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+      nextMic = false;
+      notice = "Microphone unavailable — continuing with camera only. (" + describeMediaError(err) + ")";
     } catch {
+      if (seq !== openMediaSeq) return false;
       try {
-        localStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraint });
-        camEnabled = false;
-        ui.mediaErrorBox.textContent = "Camera unavailable — continuing with microphone only. (" + describeMediaError(err) + ")";
-        ui.mediaErrorBox.hidden = false;
+        stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraint });
+        nextCam = false;
+        notice = "Camera unavailable — continuing with microphone only. (" + describeMediaError(err) + ")";
       } catch (err2) {
+        if (seq !== openMediaSeq) return false;
         ui.mediaErrorBox.textContent = describeMediaError(err2);
         ui.mediaErrorBox.hidden = false;
         ui.lobbyRetryMediaBtn.hidden = false;
@@ -339,6 +347,21 @@ async function openLocalMedia() {
         return false;
       }
     }
+  }
+  if (seq !== openMediaSeq) {
+    if (stream) {
+      for (const t of stream.getTracks()) {
+        try { t.stop(); } catch { /* ignore */ }
+      }
+    }
+    return false;
+  }
+  localStream = stream;
+  micEnabled = nextMic;
+  camEnabled = nextCam;
+  if (notice) {
+    ui.mediaErrorBox.textContent = notice;
+    ui.mediaErrorBox.hidden = false;
   }
 
   for (const t of localStream.getVideoTracks()) {

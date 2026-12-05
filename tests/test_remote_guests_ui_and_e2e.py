@@ -516,6 +516,16 @@ def test_real_browser_firefox_permission_denial_and_invalid_link(tmp_path):
             if client.execute_js("return !document.getElementById('lobby-view').hidden;"):
                 break
             time.sleep(0.1)
+        # Wait briefly for boot()'s initial media attempt to settle, then override getUserMedia
+        # and trigger a fresh openLocalMedia() (guest.js's openMediaSeq also guards stale calls).
+        settle = time.monotonic() + 3.0
+        while time.monotonic() < settle:
+            if client.execute_js(
+                "return !document.getElementById('media-error-box').hidden "
+                "|| !!(document.getElementById('lobby-video').srcObject);"
+            ):
+                break
+            time.sleep(0.1)
         client.execute_js(
             "navigator.mediaDevices.getUserMedia = () => Promise.reject("
             "  Object.assign(new Error('Permission denied'), {name: 'NotAllowedError'}));"
