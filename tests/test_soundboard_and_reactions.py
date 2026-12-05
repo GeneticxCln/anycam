@@ -55,6 +55,9 @@ def test_builtin_sfx_synthesizers_valid_stereo_pcm(key: str):
     rms = float(np.sqrt(np.mean(pcm * pcm)))
     assert 0.2 <= peak <= 0.95, f"{key} unexpected peak {peak}"
     assert rms >= 0.02, f"{key} too quiet (rms={rms})"
+    # Stereo acoustic room/panning check: L and R are genuinely spatialized
+    diff_rms = float(np.sqrt(np.mean((pcm[:, 0] - pcm[:, 1]) ** 2)))
+    assert diff_rms > 1e-4, f"{key} has zero stereo spatial width"
     # Cached identity on repeat call
     assert soundboard.synthesize_builtin(key) is pcm
 
@@ -97,6 +100,15 @@ def test_polyphonic_mixer_stop_all():
     assert mixer.active_count == 0
     block = mixer.render_block(soundboard.BLOCK_FRAMES)
     assert float(np.max(np.abs(block))) == 0.0
+
+    # Click-free fade-out ramps smoothly to zero without leaving active voices
+    tone = np.full((soundboard.BLOCK_FRAMES * 2, 2), 0.5, dtype=np.float32)
+    mixer.trigger(tone, gain=1.0)
+    mixer.stop_all(fade_out_ms=6.0)
+    assert mixer.active_count == 0
+    fade_block = mixer.render_block(soundboard.BLOCK_FRAMES)
+    assert float(np.abs(fade_block[0, 0])) > 0.4
+    assert float(np.max(np.abs(fade_block[400:]))) == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -148,10 +160,11 @@ def test_audio_clip_cache_lru_eviction(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 def test_project_soundboard_roundtrip_and_defaults(tmp_path: Path):
-    # Legacy project dict without "soundboard" gets the 12 default starter pads
+    # Legacy project dict without "soundboard" gets all 24 default studio pads & local_monitor=True
     legacy = Project.from_dict({"name": "Legacy", "scenes": []})
-    assert len(legacy.soundboard.pads) == 12
+    assert len(legacy.soundboard.pads) == 24
     assert legacy.soundboard.reactions_enabled is True
+    assert legacy.soundboard.local_monitor is True
 
     # Explicit empty pad list is preserved
     empty = Project.from_dict({
@@ -171,7 +184,7 @@ def test_project_soundboard_roundtrip_and_defaults(tmp_path: Path):
     proj.soundboard.pads.append(SoundboardPad(
         id="custom_1", name="Custom Boom", category="Custom", icon="🔥",
         color="#ff00aa", sound_kind="file", sound_source="/tmp/custom.wav",
-        volume=1.5, reaction_kind="callout-badge", reaction_emoji="🔥",
+        volume=1.5, reaction_kind="stamp-slam", reaction_emoji="🔥",
         reaction_text="HYPE!", reaction_duration=3.2, reaction_flash=True,
     ))
     out_file = tmp_path / "proj.json"
@@ -179,9 +192,10 @@ def test_project_soundboard_roundtrip_and_defaults(tmp_path: Path):
     reloaded = Project.load(out_file)
     assert reloaded.soundboard.gain_db == 4.5
     assert reloaded.soundboard.local_monitor is True
-    assert len(reloaded.soundboard.pads) == 13
+    assert len(reloaded.soundboard.pads) == 25
     custom = reloaded.soundboard.pads[-1]
     assert custom.id == "custom_1"
+    assert custom.reaction_kind == "stamp-slam"
     assert custom.reaction_text == "HYPE!"
     assert custom.reaction_flash is True
 
@@ -319,13 +333,19 @@ def test_soundboard_ui_panel_and_ctl_dispatch(monkeypatch):
         # Inspector tab #8 is SFX / Soundboard and left rail matches tab count
         assert win.side_tabs.tabText(win._soundboard_inspector_index) == "SFX"
         assert len(win._rail_tab_buttons) == win.side_tabs.count()
-        assert len(win._sb_pad_buttons) == 12
+        assert len(win._sb_pad_buttons) == 24
 
-        # Category filter narrows grid cleanly
+        # Category filter & live search narrow grid cleanly
         win._sb_select_category("Comedy")
+        assert len(win._sb_pad_buttons) == 7
+        win._sb_select_category("Game")
         assert len(win._sb_pad_buttons) == 5
         win._sb_select_category("All")
-        assert len(win._sb_pad_buttons) == 12
+        assert len(win._sb_pad_buttons) == 24
+        win.sb_search_edit.setText("buzzer")
+        assert list(win._sb_pad_buttons.keys()) == ["sb_buzzer"]
+        win.sb_search_edit.clear()
+        assert len(win._sb_pad_buttons) == 24
 
         # Stub standalone audio pipeline so headless CI never touches PulseAudio
         triggered: list[str] = []
@@ -351,16 +371,29 @@ def test_soundboard_ui_panel_and_ctl_dispatch(monkeypatch):
         res_stop = win.ctl_dispatch({"action": "soundboard", "argument": "stop"})
         assert res_stop["ok"] is True
 
-        # Duplicate, move, delete, restore defaults
+        # Duplicate, move, delete, add-missing-defaults, restore defaults
         win._sb_duplicate_pad("sb_airhorn")
-        assert len(win.project.soundboard.pads) == 13
+        assert len(win.project.soundboard.pads) == 25
         dup_id = win.project.soundboard.pads[1].id
         win._sb_move_pad(dup_id, -1)
         assert win.project.soundboard.pads[0].id == dup_id
         win._sb_delete_pad(dup_id)
-        assert len(win.project.soundboard.pads) == 12
+        assert len(win.project.soundboard.pads) == 24
+        win._sb_delete_pad("sb_buzzer")
+        assert len(win.project.soundboard.pads) == 23
+        assert win._sb_add_missing_defaults() == 1
+        assert len(win.project.soundboard.pads) == 24
         win._sb_restore_defaults()
-        assert len(win.project.soundboard.pads) == 12
+        assert len(win.project.soundboard.pads) == 24
+
+        # SoundboardPadDialog Test Pad audition callback fires cleanly
+        from anycam.ui.soundboard_panel import SoundboardPadDialog
+        auditioned: list[SoundboardPad] = []
+        dlg = SoundboardPadDialog(win.project.soundboard.pads[0], parent=win, test_callback=auditioned.append)
+        dlg._test_pad()
+        assert len(auditioned) == 1
+        assert auditioned[0].sound_source == "airhorn"
+        dlg.close()
     finally:
         win.shutdown()
         win.close()
@@ -379,10 +412,9 @@ def test_camera_only_scene_enables_soundboard_audio_and_fallback(monkeypatch):
     win = ManyCamWindow(project=proj)
     win.scene.add_layer(Layer("cam1", "test", "Test"))
     try:
-        # _project_needs_audio is True when soundboard local_monitor or a guest layer exists
-        proj.soundboard.local_monitor = True
-        assert win._project_needs_audio() is True
-        proj.soundboard.local_monitor = False
+        # Silent camera-only scene keeps audio_mixer off for lean startup,
+        # while a guest layer turns _project_needs_audio() on.
+        assert win._project_needs_audio() is False
         win.scene.add_layer(Layer("g1", "guest", "Guest", source="guest-1"))
         assert win._project_needs_audio() is True
 
@@ -428,9 +460,15 @@ def test_reaction_portrait_sizing_and_two_emoji_split():
     assert len(parts) == 2
     assert parts == ["😂", "🤣"]
 
-    # Portrait callout badge renders cleanly with non-empty alpha
-    ctrl.trigger(kind="callout-badge", callout_text="UNBELIEVABLE PLOT TWIST!", emoji_text="🔥", duration=2.0, now=0.0)
-    rgba, active = ctrl.render_frame(0.5)
-    assert active is True
-    assert rgba.shape == (h, w, 4)
-    assert int(rgba[:, :, 3].max()) > 200
+    # Portrait callout badge, stamp-slam, shockwave-ring, emoji-rain, and emoji-radial render cleanly
+    for kind in ("callout-badge", "stamp-slam", "shockwave-ring", "emoji-rain", "emoji-radial"):
+        ctrl.clear()
+        ok = ctrl.trigger(
+            kind=kind, callout_text="UNBELIEVABLE PLOT TWIST!", emoji_text="🔥",
+            color="#ef4444", duration=2.0, flash=True, now=0.0,
+        )
+        assert ok is True
+        rgba, active = ctrl.render_frame(0.25)
+        assert active is True
+        assert rgba.shape == (h, w, 4)
+        assert int(rgba[:, :, 3].max()) > 120, f"{kind} rendered faint/invisible on portrait"

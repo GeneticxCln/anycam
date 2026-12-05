@@ -28,8 +28,8 @@ def _sine_chunk(n: int = 960, freq: float = 300.0, sr: int = 48_000, amp: float 
 # 1. Presets & Data Model Serialization
 # ---------------------------------------------------------------------------
 
-def test_all_12_presets_apply_and_describe():
-    assert len(voice_changer.VOICE_PRESETS) == 12
+def test_all_24_presets_apply_and_describe():
+    assert len(voice_changer.VOICE_PRESETS) == 24
     for preset in voice_changer.VOICE_PRESETS:
         cfg = VoiceChangerConfig()
         applied = voice_changer.apply_preset_to_config(cfg, preset.key)
@@ -50,18 +50,25 @@ def test_voice_changer_config_roundtrip_and_clamping(tmp_path: Path):
     assert legacy.audio.voice_changer.enabled is False
     assert legacy.audio.voice_changer.preset == "off"
 
-    # Full save & reload round-trip
+    # Full save & reload round-trip (including Tone, Flanger, Bitcrush & Hear Myself)
     proj = Project()
-    voice_changer.apply_preset_to_config(proj.audio.voice_changer, "karaoke_hall")
+    voice_changer.apply_preset_to_config(proj.audio.voice_changer, "cyborg")
     proj.audio.voice_changer.pitch_semitones = -2.5
+    proj.audio.voice_changer.tone = -0.45
+    proj.audio.voice_changer.flanger_depth = 0.65
+    proj.audio.voice_changer.bitcrush = 0.40
+    proj.audio.voice_changer.hear_self = True
     out_file = tmp_path / "vc_project.json"
     proj.save(out_file)
     reloaded = Project.load(out_file)
     vc = reloaded.audio.voice_changer
     assert vc.enabled is True
-    assert vc.preset == "karaoke_hall"
+    assert vc.preset == "cyborg"
     assert vc.pitch_semitones == -2.5
-    assert vc.reverb_level > 0.3
+    assert abs(vc.tone - (-0.45)) < 1e-6
+    assert abs(vc.flanger_depth - 0.65) < 1e-6
+    assert abs(vc.bitcrush - 0.40) < 1e-6
+    assert vc.hear_self is True
 
     # Clamping out-of-range values
     clamped = AudioConfig.from_dict({
@@ -74,6 +81,9 @@ def test_voice_changer_config_roundtrip_and_clamping(tmp_path: Path):
             "echo_delay_ms": 9999,
             "echo_feedback": 2.0,
             "reverb_room": -1.0,
+            "flanger_depth": 4.2,
+            "bitcrush": -2.0,
+            "tone": 9.0,
             "mix": -3.0,
         },
     }).voice_changer
@@ -83,6 +93,9 @@ def test_voice_changer_config_roundtrip_and_clamping(tmp_path: Path):
     assert clamped.echo_delay_ms == 600
     assert clamped.echo_feedback == 0.78
     assert clamped.reverb_room == 0.1
+    assert clamped.flanger_depth == 1.0
+    assert clamped.bitcrush == 0.0
+    assert clamped.tone == 1.0
     assert clamped.mix == 0.0
 
 
@@ -112,13 +125,17 @@ def test_processor_produces_clean_finite_bounded_audio(preset_key: str):
     assert np.all(np.isfinite(cleaned))
 
 
-def test_processor_transforms_signal_for_robot_radio_chorus_alien():
+def test_processor_transforms_signal_for_new_dsp_effects():
     dry = _sine_chunk(4096, freq=260.0, amp=0.45)
-    for preset_key in ("robot", "walkie_talkie", "megaphone", "alien", "studio_vocal"):
+    for preset_key in (
+        "robot", "walkie_talkie", "megaphone", "alien", "studio_vocal",
+        "cyborg", "retro_8bit", "underwater", "radio_dj", "darth_mask",
+        "demon", "ghost", "telephone", "pilot",
+    ):
         cfg = VoiceChangerConfig()
         voice_changer.apply_preset_to_config(cfg, preset_key)
         proc = voice_changer.VoiceChangerProcessor(cfg)
-        # Process two chunks so ring buffer warms up for chorus/alien
+        # Process two chunks so ring buffer warms up for chorus/flanger/alien
         _ = proc.process_chunk(dry)
         out = proc.process_chunk(dry)
         diff = float(np.mean(np.abs(out - dry)))
@@ -236,7 +253,15 @@ def test_voice_panel_ui_and_ctl_dispatch():
         assert win.sfx_subtabs.count() == 3
         assert win.sfx_subtabs.tabText(0) == "Soundboard"
         assert win.sfx_subtabs.tabText(1) == "Voice FX"
-        assert len(win._vc_preset_buttons) == 12
+        assert len(win._vc_preset_buttons) == 24
+
+        # Live search filter narrows and restores the 24-voice grid cleanly
+        win.vc_search_edit.setText("8-bit")
+        visible_keys = [k for k, b in win._vc_preset_buttons.items() if not b.isHidden()]
+        assert "retro_8bit" in visible_keys
+        assert len(visible_keys) < 24
+        win.vc_search_edit.setText("")
+        assert sum(1 for b in win._vc_preset_buttons.values() if not b.isHidden()) == 24
 
         # Preset selection updates model, UI sliders, and Settings combo
         assert win.set_voice_preset("chipmunk") is True
@@ -252,17 +277,75 @@ def test_voice_panel_ui_and_ctl_dispatch():
         assert win.project.audio.voice_changer.enabled is True
         assert win.project.audio.voice_changer.preset == "chipmunk"
 
-        # Slider tweak switches to custom live
+        # Slider tweak (including new Tone, Flanger & 8-Bit Crush) switches to custom live
         sl, _lbl = win._vc_sliders["reverb"]
         sl.setValue(60)
         assert win.project.audio.voice_changer.preset == "custom"
         assert abs(win.project.audio.voice_changer.reverb_level - 0.60) < 1e-6
+
+        win._vc_sliders["tone"][0].setValue(-50)
+        assert abs(win.project.audio.voice_changer.tone - (-0.50)) < 1e-6
+        win._vc_sliders["flanger"][0].setValue(75)
+        assert abs(win.project.audio.voice_changer.flanger_depth - 0.75) < 1e-6
+        win._vc_sliders["bitcrush"][0].setValue(45)
+        assert abs(win.project.audio.voice_changer.bitcrush - 0.45) < 1e-6
+
+        # "Hear Myself" toggle auto-enables mic and updates button state
+        win.headless = True
+        win.set_voice_monitor(True)
+        assert win.project.audio.voice_changer.hear_self is True
+        assert win.audio_on is True
+        assert win.vc_hear_btn.isChecked() is True
+        win.set_voice_monitor(False)
+        assert win.project.audio.voice_changer.hear_self is False
+        assert win.vc_hear_btn.isChecked() is False
+
+        # Voice FX Mic Off / On mutes live in place without rebuilding the camera pipeline
+        restarts: list[bool] = []
+        orig_restart = win.restart_engine
+        win.restart_engine = lambda: restarts.append(True)
+        try:
+            class _StubEngine:
+                _stopped = False
+                mic_volume = object()
+                def __init__(self):
+                    self.muted_calls: list[bool] = []
+                def set_mic_muted(self, muted: bool) -> None:
+                    self.muted_calls.append(bool(muted))
+                def set_voice_monitor(self, _on: bool) -> bool:
+                    return True
+            stub = _StubEngine()
+            win.engine = stub
+            win._vc_mic_clicked(False)
+            assert win.project.audio.mic_muted is True
+            assert stub.muted_calls == [True]
+            assert restarts == []
+            win._vc_mic_clicked(True)
+            assert win.project.audio.mic_muted is False
+            assert stub.muted_calls == [True, False]
+            assert restarts == []
+            # Hear Myself On also unmutes a muted mic without restarting
+            win._vc_mic_clicked(False)
+            win.set_voice_monitor(True)
+            assert win.project.audio.mic_muted is False
+            assert restarts == []
+            win.set_voice_monitor(False)
+        finally:
+            win.engine = None
+            win.restart_engine = orig_restart
 
         # CLI / ctl dispatch
         assert "voice" in win.ctl_action_names()
         r1 = win.ctl_dispatch({"action": "voice", "argument": "robot"})
         assert r1["ok"] is True
         assert win.project.audio.voice_changer.preset == "robot"
+
+        r_hear_on = win.ctl_dispatch({"action": "voice", "argument": "hear:on"})
+        assert r_hear_on["ok"] is True
+        assert win.project.audio.voice_changer.hear_self is True
+        r_hear_off = win.ctl_dispatch({"action": "voice", "argument": "hear:off"})
+        assert r_hear_off["ok"] is True
+        assert win.project.audio.voice_changer.hear_self is False
 
         r2 = win.ctl_dispatch({"action": "voice", "argument": "off"})
         assert r2["ok"] is True
@@ -300,3 +383,125 @@ def test_voice_changer_mix_scales_pitch_and_radio_fir_is_phase_aligned():
     in_rms = float(np.sqrt(np.mean(sine[128:] ** 2)))
     out_rms = float(np.sqrt(np.mean(out[128:] ** 2)))
     assert out_rms > in_rms * 0.75
+
+
+def test_engine_voice_monitor_guards_and_zero_rebuild_toggle(monkeypatch):
+    """'Hear Myself' enforces feedback guards and toggles live without pipeline rebuild."""
+    from anycam.engine import audio as engine_audio
+
+    project = Project()
+    project.audio.mic_enabled = False
+    engine = AnyCamEngine(
+        project, preview=True, audio=False, canvas="cpu",
+        canvas_w=320, canvas_h=180, fps=20,
+    )
+    engine.build().start()
+    try:
+        pipe_id = id(engine.pipeline)
+        # 1. Without a mic tee, reports clear actionable error
+        assert engine.set_voice_monitor(True) is False
+        assert "microphone" in engine.report.voice_monitor_error.lower()
+
+        # 2. When Master Monitor is active, cooperates cleanly when ON, and detaches live when OFF
+        engine.report.audio_monitor = "default output"
+        project.audio.monitor_device = "default"
+        assert engine.set_voice_monitor(True) is True
+        assert "master monitor" in engine.report.voice_monitor.lower()
+        assert engine.report.voice_monitor_error == ""
+        assert engine._voice_monitor_branch is None
+        assert engine.set_voice_monitor(False) is True
+        assert engine.report.audio_monitor == ""
+        assert project.audio.monitor_device == ""
+        assert id(engine.pipeline) == pipe_id
+
+        # 3. With a synthetic mic tee + desktop-loop guard, refuses looping sink
+        tee = Gst.ElementFactory.make("tee", "test_mic_raw_tee")
+        src = Gst.ElementFactory.make("audiotestsrc", "test_mic_src")
+        src.set_property("is-live", True)
+        src.set_property("wave", "silence")
+        sink_keep = Gst.ElementFactory.make("fakesink", "test_mic_keep")
+        sink_keep.set_property("sync", False)
+        sink_keep.set_property("async", False)
+        for el in (src, tee, sink_keep):
+            engine.pipeline.add(el)
+        assert src.link(tee)
+        assert tee.link(sink_keep)
+        for el in (sink_keep, tee, src):
+            el.sync_state_with_parent()
+        engine._mic_raw_tee = tee
+
+        project.audio.desktop_enabled = True
+        project.audio.desktop_device = "alsa_output.test.monitor"
+        project.audio.monitor_device = "alsa_output.test"
+        assert engine.set_voice_monitor(True) is False
+        assert "loop" in engine.report.voice_monitor_error.lower()
+
+        # 4. Safe configuration attaches live and detaches cleanly with zero rebuild
+        project.audio.desktop_enabled = False
+        project.audio.desktop_device = ""
+        project.audio.monitor_device = ""
+        monkeypatch.setattr(engine_audio, "audio_server_socket", lambda _kind="pulse": "/tmp/fake-pulse")
+        orig_make = engine_audio.make
+
+        def _fake_make(factory: str, name: str | None = None, **props):
+            if factory == "pulsesink":
+                fake = orig_make("fakesink", name, sync=False)
+                fake.set_property("async", False)
+                return fake
+            return orig_make(factory, name, **props)
+
+        monkeypatch.setattr(engine_audio, "make", _fake_make)
+        assert engine.set_voice_monitor(True) is True
+        assert engine.report.voice_monitor
+        assert engine.report.voice_monitor_error == ""
+        assert engine._voice_monitor_branch is not None
+        assert id(engine.pipeline) == pipe_id
+
+        # Idempotent when already active
+        assert engine.set_voice_monitor(True) is True
+        assert id(engine.pipeline) == pipe_id
+
+        # Detach live without pipeline rebuild
+        assert engine.set_voice_monitor(False) is True
+        assert engine._voice_monitor_branch is None
+        assert engine.report.voice_monitor == ""
+        assert id(engine.pipeline) == pipe_id
+    finally:
+        rep = engine.stop()
+    assert not rep.get("error"), rep.get("error")
+
+
+def test_config_microphone_prefers_system_default_source(monkeypatch):
+    """Regression: config.microphone() must honour pactl default source over earlier USB jacks."""
+    from anycam import config
+
+    monkeypatch.delenv("ANYCAM_MIC", raising=False)
+    fake_sources = [
+        config.AudioSource("alsa_input.usb-Generic_USB_Audio-00.HiFi__Mic__source", "USB Audio Microphone", False),
+        config.AudioSource("alsa_input.usb-Blue_Microphones-00.analog-stereo", "Blue Microphones Analog Stereo", False),
+    ]
+    monkeypatch.setattr(config, "list_audio_sources", lambda: fake_sources)
+    monkeypatch.setattr(config, "default_audio_source", lambda: "alsa_input.usb-Blue_Microphones-00.analog-stereo")
+    assert config.microphone() == "alsa_input.usb-Blue_Microphones-00.analog-stereo"
+
+
+def test_audiomixer_latency_keeps_live_pitch_shifted_voice_audible():
+    """Regression: audiomixer must configure >=150ms latency so SoundTouch pitch is never dropped."""
+    project = Project()
+    engine = AnyCamEngine(
+        project, preview=True, audio=True, canvas="cpu",
+        canvas_w=320, canvas_h=180, fps=20,
+    )
+    engine.build()
+    try:
+        assert engine.audio_mixer is not None
+        assert int(engine.audio_mixer.get_property("latency")) >= 150 * Gst.MSECOND
+    finally:
+        engine.stop()
+
+    # Synthesized vocal audition phrase must be finite, non-silent, and bounded
+    vocal = voice_changer.synthesize_test_vocal()
+    assert vocal.dtype == np.float32
+    assert len(vocal) > voice_changer.SAMPLE_RATE
+    assert np.all(np.isfinite(vocal))
+    assert 0.05 < float(np.sqrt(np.mean(vocal * vocal))) < 0.85

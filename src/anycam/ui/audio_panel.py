@@ -316,10 +316,23 @@ class AudioPanelMixin:
             self.restart_engine()
 
     def _audio_outputs_changed(self, *_args) -> None:
-        self.project.audio.monitor_device = str(self.monitor_combo.currentData() or "")
-        self.project.audio.virtual_mic = self.virtual_mic_check.isChecked()
+        new_mon = str(self.monitor_combo.currentData() or "")
+        old_mon = str(self.project.audio.monitor_device or "")
+        old_vmic = bool(self.project.audio.virtual_mic)
+        new_vmic = bool(self.virtual_mic_check.isChecked())
+        self.project.audio.monitor_device = new_mon
+        self.project.audio.virtual_mic = new_vmic
         self._mark_dirty()
         if self.engine is not None:
+            if (old_mon and not new_mon and old_vmic == new_vmic
+                    and hasattr(self.engine, "detach_audio_monitor")):
+                self.engine.detach_audio_monitor()
+                if (bool(getattr(self.project.audio.voice_changer, "hear_self", False))
+                        and hasattr(self.engine, "set_voice_monitor")):
+                    self.engine.set_voice_monitor(True)
+                if hasattr(self, "_sync_voice_changer_ui"):
+                    self._sync_voice_changer_ui()
+                return
             self.restart_engine()
 
     def _virtual_mic_toggled(self, checked: bool) -> None:
@@ -473,6 +486,8 @@ class AudioPanelMixin:
             text = "  ·  ".join(notes)
             if self.audio_output_note.text() != text:
                 self.audio_output_note.setText(text)
+        if hasattr(self, "_poll_voice_meter"):
+            self._poll_voice_meter(levels)
         if hasattr(self, "_poll_music_ui"):
             self._poll_music_ui()
         if hasattr(self, "_poll_video_ui"):
@@ -490,6 +505,8 @@ class AudioPanelMixin:
         if index >= 0:
             self.mic_combo.setCurrentIndex(index)
         self.mic_combo.blockSignals(False)
+        if hasattr(self, "_vc_populate_mic_combo"):
+            self._vc_populate_mic_combo()
         self._status(f"{self.mic_combo.count()} microphone(s) found")
 
     def _desktop_audio_changed(self, _index: int) -> None:
@@ -543,6 +560,8 @@ class AudioPanelMixin:
         self._mark_dirty()
         if self.engine is not None:
             self.restart_engine()
+        if hasattr(self, "_sync_voice_changer_ui"):
+            self._sync_voice_changer_ui()
 
     def _mic_gain_changed(self, value: int) -> None:
         self.project.audio.mic_gain_db = float(value)
@@ -561,6 +580,8 @@ class AudioPanelMixin:
             self.engine.set_mic_muted(bool(muted))
         if hasattr(self, "_sync_dock_audio_controls"):
             self._sync_dock_audio_controls()
+        if hasattr(self, "_sync_voice_changer_ui"):
+            self._sync_voice_changer_ui()
 
     def _media_gain_changed(self, value: int) -> None:
         self.project.audio.media_gain_db = float(value)
@@ -608,4 +629,6 @@ class AudioPanelMixin:
             self.engine.set_mic_muted(muted)
         if hasattr(self, "_sync_dock_audio_controls"):
             self._sync_dock_audio_controls()
+        if hasattr(self, "_sync_voice_changer_ui"):
+            self._sync_voice_changer_ui()
         self._status("Microphone muted" if muted else "Microphone live")

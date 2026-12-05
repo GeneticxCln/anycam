@@ -44,10 +44,20 @@ DEFAULT_FPS: int = 25
 _EMOJI_BUNDLED_FALLBACKS: dict[str, str] = {
     "1f3ba": "1f389",  # trumpet -> party popper
     "1f44f": "1f389",  # clapping -> party popper
+    "1f64c": "1f389",  # raising hands -> party popper
     "1f941": "1f3b5",  # drum -> music note
+    "1f4b8": "1f4b0",  # flying money -> money bag
     "1f622": "1f4a7",  # crying -> droplet
+    "1f997": "2728",   # cricket -> sparkles
+    "1f300": "1f4ab",  # cyclone/boing -> dizzy star
     "1f923": "1f602",  # rofl -> joy
     "1f4bf": "1f4ab",  # cd -> dizzy star
+    "274c": "1f525",   # cross mark -> fire
+    "2705": "2b50",    # check mark -> star
+    "23f1": "2b50",    # stopwatch -> star
+    "1f4ac": "2728",   # speech balloon -> sparkles
+    "1f6aa": "1f514",  # door -> bell
+    "1f32a": "1f4ab",  # tornado/whoosh -> dizzy star
     "1f50a": "1f3b6",  # speaker -> music notes
 }
 
@@ -233,7 +243,7 @@ class _BurstParticle:
 
 
 class EmojiBurstReaction:
-    """Physics-driven radial explosion / fountain of emoji sprites."""
+    """Physics-driven emoji burst supporting ``fountain`` (dual cannons), ``rain``, and ``radial``."""
 
     def __init__(
         self,
@@ -244,33 +254,63 @@ class EmojiBurstReaction:
         *,
         accent_rgb: tuple[int, int, int] = (94, 234, 208),
         count: int = 20,
+        motion: str = "fountain",
         seed: int | None = None,
     ) -> None:
         self.width = width
         self.height = height
         self.duration = max(0.4, float(duration))
+        self.motion = (motion or "fountain").strip().lower()
         symbols = emojis or ["🎉"]
         rng = random.Random(seed if seed is not None else int(time.monotonic() * 10000) & 0xFFFF)
         base_px = max(28, int(round(min(width, height) * 0.11)))
         self._sprites = [load_emoji_sprite(sym, base_px, accent_rgb) for sym in symbols]
         self._particles: list[_BurstParticle] = []
-        # Launch a lively dual-origin or bottom-center celebration fountain
-        for idx in range(max(6, min(32, int(count)))):
-            origin_x = width * rng.uniform(0.32, 0.68)
-            origin_y = height * rng.uniform(0.72, 0.95)
-            angle = rng.uniform(-math.pi * 0.82, -math.pi * 0.18)
-            speed = height * rng.uniform(0.55, 1.18)
+        n_count = max(6, min(32, int(count)))
+
+        for idx in range(n_count):
             size = max(20, int(round(base_px * rng.uniform(0.62, 1.18))))
+            if self.motion == "rain":
+                origin_x = width * rng.uniform(0.06, 0.94)
+                origin_y = -size * rng.uniform(0.5, 2.2)
+                vx = width * rng.uniform(-0.06, 0.06)
+                vy = height * rng.uniform(0.32, 0.62)
+                gravity = height * rng.uniform(0.10, 0.24)
+                delay_s = rng.uniform(0.0, min(0.75, self.duration * 0.35))
+                spin_deg = rng.uniform(-90.0, 90.0)
+            elif self.motion == "radial":
+                origin_x = width * (0.5 + rng.uniform(-0.05, 0.05))
+                origin_y = height * (0.5 + rng.uniform(-0.05, 0.05))
+                angle = (idx / float(n_count)) * math.tau + rng.uniform(-0.18, 0.18)
+                speed = min(width, height) * rng.uniform(0.55, 1.15)
+                vx = math.cos(angle) * speed
+                vy = math.sin(angle) * speed
+                gravity = height * rng.uniform(0.18, 0.35)
+                delay_s = rng.uniform(0.0, min(0.16, self.duration * 0.10))
+                spin_deg = rng.uniform(-220.0, 220.0)
+            else:
+                # Dual left+right bottom cannons frame the centered host cleanly
+                left_cannon = (idx % 2) == 0
+                origin_x = width * (rng.uniform(0.10, 0.28) if left_cannon else rng.uniform(0.72, 0.90))
+                origin_y = height * rng.uniform(0.78, 0.96)
+                angle = rng.uniform(-math.pi * 0.44, -math.pi * 0.20) if left_cannon else rng.uniform(-math.pi * 0.80, -math.pi * 0.56)
+                speed = height * rng.uniform(0.62, 1.20)
+                vx = math.cos(angle) * speed * (width / max(1, height)) * 0.72
+                vy = math.sin(angle) * speed
+                gravity = height * rng.uniform(0.45, 0.78)
+                delay_s = rng.uniform(0.0, min(0.35, self.duration * 0.16))
+                spin_deg = rng.uniform(-160.0, 160.0)
+
             self._particles.append(_BurstParticle(
                 sprite_idx=idx % len(self._sprites),
                 x0=origin_x,
                 y0=origin_y,
-                vx=math.cos(angle) * speed * (width / max(1, height)) * 0.72,
-                vy=math.sin(angle) * speed,
-                gravity=height * rng.uniform(0.45, 0.78),
+                vx=vx,
+                vy=vy,
+                gravity=gravity,
                 size_px=size,
-                spin_deg=rng.uniform(-160.0, 160.0),
-                delay_s=rng.uniform(0.0, min(0.35, self.duration * 0.16)),
+                spin_deg=spin_deg,
+                delay_s=delay_s,
                 phase=rng.uniform(0.0, math.tau),
             ))
 
@@ -471,6 +511,176 @@ class ScreenFlashReaction:
         canvas.alpha_composite(flash)
 
 
+class ShockwaveRingReaction:
+    """Expanding concentric glowing neon energy shockwave rings from screen center."""
+
+    def __init__(self, width: int, height: int, color_hex: str, duration: float = 1.4) -> None:
+        self.width = width
+        self.height = height
+        self.duration = max(0.45, float(duration))
+        r, g, b, _a = overlay.parse_color(color_hex, (239, 68, 68, 255))
+        self._rgb = (r, g, b)
+
+    def draw(self, canvas: Image.Image, elapsed: float) -> None:
+        if elapsed < 0.0 or elapsed >= self.duration:
+            return
+        draw = ImageDraw.Draw(canvas)
+        cx, cy = self.width // 2, self.height // 2
+        max_r = math.hypot(cx, cy) * 1.05
+        r, g, b = self._rgb
+        for ring_idx, delay in enumerate((0.0, 0.11, 0.24)):
+            dt = elapsed - delay
+            span = max(0.32, self.duration - delay)
+            if dt <= 0.0 or dt >= span:
+                continue
+            u = dt / span
+            # Explosive fast outward expansion with smooth ease-out
+            eased = 1.0 - (1.0 - u) ** 2.6
+            rad = max(8.0, eased * max_r)
+            alpha = int(round(235.0 * ((1.0 - u) ** 1.45) * (1.0 if ring_idx == 0 else 0.72)))
+            if alpha <= 4:
+                continue
+            thickness = max(3, int(round(min(self.width, self.height) * 0.026 * (1.0 - 0.55 * u))))
+            # Outer soft accent ring + bright inner core ring
+            bbox = [cx - rad, cy - rad, cx + rad, cy + rad]
+            draw.ellipse(bbox, outline=(r, g, b, alpha), width=thickness + 4)
+            draw.ellipse(bbox, outline=(255, 255, 255, min(255, int(alpha * 0.85))), width=max(2, thickness // 2))
+
+
+class StampSlamReaction:
+    """High-impact tilted TV/comic stamp badge with overshoot slam, shake, and speed lines."""
+
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        text: str,
+        emoji_char: str,
+        color_hex: str,
+        duration: float = 1.8,
+    ) -> None:
+        self.width = width
+        self.height = height
+        self.duration = max(0.55, float(duration))
+        self._rgba = overlay.parse_color(color_hex, (239, 68, 68, 255))
+        self._stamp = self._render_stamp(text or "BAM!", emoji_char)
+
+    def _render_stamp(self, text: str, emoji_char: str) -> Image.Image:
+        label = (text or "BAM!").strip().upper()[:28]
+        r, g, b, _a = self._rgba
+        short_side = min(self.width, self.height)
+        font_px = max(20, int(round(short_side * 0.095)))
+        font = overlay._load_font(font_px)
+        icon_px = max(28, int(round(font_px * 1.25)))
+        icon = load_emoji_sprite(emoji_char, icon_px, (r, g, b)) if emoji_char else None
+
+        probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+        bbox = probe.textbbox((0, 0), label, font=font)
+        tw = max(1, bbox[2] - bbox[0])
+        th = max(1, bbox[3] - bbox[1])
+        max_card_w = int(self.width * 0.82)
+        avail_w = max(48, max_card_w - (icon_px if icon is not None else 0) - font_px * 2)
+        if tw > avail_w:
+            font_px = max(14, int(round(font_px * (avail_w / float(tw)))))
+            font = overlay._load_font(font_px)
+            bbox = probe.textbbox((0, 0), label, font=font)
+            tw = max(1, bbox[2] - bbox[0])
+            th = max(1, bbox[3] - bbox[1])
+
+        pad_x = max(20, int(round(font_px * 0.65)))
+        pad_y = max(12, int(round(font_px * 0.36)))
+        gap = int(round(font_px * 0.38)) if icon is not None else 0
+        card_w = min(max_card_w, (icon_px if icon is not None else 0) + gap + tw + pad_x * 2)
+        card_h = max(icon_px if icon is not None else 0, th) + pad_y * 2
+        glow_pad = max(14, int(round(font_px * 0.42)))
+
+        full = Image.new("RGBA", (card_w + glow_pad * 2, card_h + glow_pad * 2), (0, 0, 0, 0))
+        glow = Image.new("RGBA", full.size, (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow)
+        gd.rounded_rectangle([glow_pad, glow_pad, glow_pad + card_w, glow_pad + card_h],
+                             radius=16, fill=(r, g, b, 150))
+        glow = glow.filter(ImageFilter.GaussianBlur(max(6, glow_pad // 2)))
+        full.alpha_composite(glow)
+
+        draw = ImageDraw.Draw(full)
+        border_w = max(4, int(round(font_px * 0.14)))
+        draw.rounded_rectangle(
+            [glow_pad, glow_pad, glow_pad + card_w, glow_pad + card_h],
+            radius=14,
+            fill=(15, 12, 20, 238),
+            outline=(r, g, b, 255),
+            width=border_w,
+        )
+        draw.rounded_rectangle(
+            [glow_pad + border_w + 3, glow_pad + border_w + 3,
+             glow_pad + card_w - border_w - 3, glow_pad + card_h - border_w - 3],
+            radius=9,
+            outline=(255, 255, 255, 195),
+            width=2,
+        )
+        cx_cur = glow_pad + pad_x
+        if icon is not None:
+            full.alpha_composite(icon, (cx_cur, glow_pad + (card_h - icon_px) // 2))
+            cx_cur += icon_px + gap
+        ty = glow_pad + (card_h - th) // 2 - bbox[1]
+        draw.text((cx_cur - bbox[0] + 3, ty + 3), label, font=font, fill=(0, 0, 0, 220))
+        draw.text((cx_cur - bbox[0], ty), label, font=font, fill=(255, 255, 255, 255))
+        return full.rotate(5.5, resample=Image.BICUBIC, expand=True)
+
+    def draw(self, canvas: Image.Image, elapsed: float) -> None:
+        if elapsed < 0.0 or elapsed >= self.duration:
+            return
+        # Slam in fast from 2.1x -> 0.94x -> 1.0x in the first 150 ms
+        if elapsed < 0.11:
+            u = elapsed / 0.11
+            scale = 2.1 - 1.16 * (u * u)
+        elif elapsed < 0.22:
+            u = (elapsed - 0.11) / 0.11
+            scale = 0.94 + 0.06 * math.sin(u * math.pi * 0.5)
+        else:
+            scale = 1.0
+        alpha = _envelope_alpha(elapsed, self.duration, fade_in=0.05, fade_out=0.32)
+        if alpha <= 0.01:
+            return
+
+        # Brief impact radial comic speed-lines during the first 0.28s
+        if elapsed < 0.28:
+            su = 1.0 - elapsed / 0.28
+            r, g, b, _a = self._rgba
+            draw = ImageDraw.Draw(canvas)
+            cx_c, cy_c = self.width // 2, int(self.height * 0.28)
+            inner = min(self.width, self.height) * (0.20 + 0.10 * (1.0 - su))
+            outer = min(self.width, self.height) * (0.44 + 0.16 * (1.0 - su))
+            line_a = int(round(210 * su))
+            for k in range(12):
+                ang = (k / 12.0) * math.tau + 0.18
+                x0 = cx_c + math.cos(ang) * inner
+                y0 = cy_c + math.sin(ang) * inner
+                x1 = cx_c + math.cos(ang) * outer
+                y1 = cy_c + math.sin(ang) * outer
+                draw.line([(x0, y0), (x1, y1)], fill=(r, g, b, line_a), width=3)
+
+        # Tiny punch shake right after impact (0.10..0.28s)
+        shake_x = 0.0
+        shake_y = 0.0
+        if 0.09 <= elapsed <= 0.28:
+            decay = 1.0 - (elapsed - 0.09) / 0.19
+            amp = min(self.width, self.height) * 0.014 * decay
+            shake_x = math.sin(elapsed * 95.0) * amp
+            shake_y = math.cos(elapsed * 82.0) * amp
+
+        sw = max(12, int(round(self._stamp.width * scale)))
+        sh = max(12, int(round(self._stamp.height * scale)))
+        pic = self._stamp.resize((sw, sh), Image.BILINEAR) if (sw, sh) != self._stamp.size else self._stamp
+        if alpha < 0.99:
+            r, g, b, a = pic.split()
+            pic = Image.merge("RGBA", (r, g, b, a.point(particles._alpha_lut(alpha))))
+        cx = int(round((self.width - pic.width) / 2.0 + shake_x))
+        cy = int(round(self.height * 0.24 - pic.height * 0.35 + shake_y))
+        cy = max(4, min(self.height - pic.height - 4, cy))
+        canvas.alpha_composite(pic, (cx, cy))
+
+
 # ---------------------------------------------------------------------------
 # ReactionController (overlapping timed bursts, pure Python/PIL/NumPy)
 # ---------------------------------------------------------------------------
@@ -480,8 +690,10 @@ class _ActiveBurst:
     started_at: float
     duration: float
     preset: PresetReaction | None = None
+    shockwave: ShockwaveRingReaction | None = None
     emoji_burst: EmojiBurstReaction | None = None
     badge: CalloutBadgeReaction | None = None
+    stamp: StampSlamReaction | None = None
     flash: ScreenFlashReaction | None = None
 
 
@@ -561,8 +773,10 @@ class ReactionController:
         emojis = _split_emojis(emoji_text)
 
         preset_rx: PresetReaction | None = None
+        shock_rx: ShockwaveRingReaction | None = None
         emoji_rx: EmojiBurstReaction | None = None
         badge_rx: CalloutBadgeReaction | None = None
+        stamp_rx: StampSlamReaction | None = None
         flash_rx: ScreenFlashReaction | None = None
 
         if kind == "preset":
@@ -571,7 +785,7 @@ class ReactionController:
             if emojis:
                 emoji_rx = EmojiBurstReaction(
                     self.width, self.height, emojis, min(dur, 2.4),
-                    accent_rgb=accent_rgb, count=12,
+                    accent_rgb=accent_rgb, count=12, motion="fountain",
                 )
             if callout_text.strip():
                 badge_rx = CalloutBadgeReaction(
@@ -579,10 +793,11 @@ class ReactionController:
                 )
             if flash:
                 flash_rx = ScreenFlashReaction(self.width, self.height, color, min(dur, 0.85))
-        elif kind == "emoji-burst":
+        elif kind in ("emoji-burst", "emoji-rain", "emoji-radial"):
+            motion = "rain" if kind == "emoji-rain" else ("radial" if kind == "emoji-radial" else "fountain")
             emoji_rx = EmojiBurstReaction(
                 self.width, self.height, emojis or ["🎉"], dur,
-                accent_rgb=accent_rgb, count=22,
+                accent_rgb=accent_rgb, count=22, motion=motion,
             )
             if callout_text.strip():
                 badge_rx = CalloutBadgeReaction(
@@ -597,6 +812,31 @@ class ReactionController:
             )
             if flash:
                 flash_rx = ScreenFlashReaction(self.width, self.height, color, min(dur, 0.85))
+        elif kind == "stamp-slam":
+            stamp_rx = StampSlamReaction(
+                self.width, self.height, callout_text or "BAM!",
+                emojis[0] if emojis else "", color, dur,
+            )
+            if emojis:
+                emoji_rx = EmojiBurstReaction(
+                    self.width, self.height, emojis, min(dur, 1.8),
+                    accent_rgb=accent_rgb, count=10, motion="radial",
+                )
+            if flash:
+                flash_rx = ScreenFlashReaction(self.width, self.height, color, min(dur, 0.85))
+        elif kind == "shockwave-ring":
+            shock_rx = ShockwaveRingReaction(self.width, self.height, color, min(dur, 1.55))
+            if emojis:
+                emoji_rx = EmojiBurstReaction(
+                    self.width, self.height, emojis, min(dur, 2.0),
+                    accent_rgb=accent_rgb, count=16, motion="radial",
+                )
+            if callout_text.strip():
+                badge_rx = CalloutBadgeReaction(
+                    self.width, self.height, callout_text, emojis[0] if emojis else "", color, dur
+                )
+            if flash:
+                flash_rx = ScreenFlashReaction(self.width, self.height, color, min(dur, 0.85))
         elif kind == "screen-flash":
             flash_rx = ScreenFlashReaction(self.width, self.height, color, min(dur, 1.15))
             if callout_text.strip() or emojis:
@@ -606,7 +846,7 @@ class ReactionController:
             if emojis:
                 emoji_rx = EmojiBurstReaction(
                     self.width, self.height, emojis, min(dur, 2.0),
-                    accent_rgb=accent_rgb, count=10,
+                    accent_rgb=accent_rgb, count=10, motion="fountain",
                 )
         else:
             return False
@@ -616,8 +856,10 @@ class ReactionController:
             started_at=t0,
             duration=dur,
             preset=preset_rx,
+            shockwave=shock_rx,
             emoji_burst=emoji_rx,
             badge=badge_rx,
+            stamp=stamp_rx,
             flash=flash_rx,
         )
         with self._lock:
@@ -648,7 +890,7 @@ class ReactionController:
             return self._empty_rgba, False
 
         canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
-        # Draw in deterministic visual z-order: flashes -> presets -> emoji bursts -> callout badges
+        # Draw in deterministic visual z-order: flashes -> presets -> shockwaves -> emojis -> badges -> stamps
         for b, elapsed in live:
             if b.flash is not None:
                 b.flash.draw(canvas, elapsed)
@@ -658,11 +900,17 @@ class ReactionController:
                 if layer is not None:
                     canvas.alpha_composite(layer)
         for b, elapsed in live:
+            if b.shockwave is not None:
+                b.shockwave.draw(canvas, elapsed)
+        for b, elapsed in live:
             if b.emoji_burst is not None:
                 b.emoji_burst.draw(canvas, elapsed)
         for b, elapsed in live:
             if b.badge is not None:
                 b.badge.draw(canvas, elapsed)
+        for b, elapsed in live:
+            if b.stamp is not None:
+                b.stamp.draw(canvas, elapsed)
 
         return np.ascontiguousarray(np.asarray(canvas, dtype=np.uint8)), True
 
@@ -873,6 +1121,8 @@ __all__ = [
     "ReactionController",
     "ReactionOverlaySource",
     "ScreenFlashReaction",
+    "ShockwaveRingReaction",
+    "StampSlamReaction",
     "internal_size",
     "load_emoji_sprite",
 ]

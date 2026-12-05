@@ -29,13 +29,17 @@ from PySide6.QtWidgets import (
 from .. import particles, soundboard
 from ..model import SoundboardPad, default_soundboard_pads, new_id
 
-_CATEGORIES: tuple[str, ...] = ("All", "Hype", "Comedy", "Alerts", "SFX", "Custom")
+_CATEGORIES: tuple[str, ...] = ("All", "Hype", "Comedy", "Game", "Alerts", "SFX", "Custom")
 
 _REACTION_KIND_CHOICES: tuple[tuple[str, str], ...] = (
     ("none", "None (audio only)"),
     ("preset", "Particle / Stage Animation"),
-    ("emoji-burst", "Emoji Explosion Burst"),
+    ("emoji-burst", "Emoji Cannon Burst"),
+    ("emoji-rain", "Emoji Falling Shower"),
+    ("emoji-radial", "Emoji 360° Explosion"),
     ("callout-badge", "Elastic Callout Badge"),
+    ("stamp-slam", "Comic Stamp Slam"),
+    ("shockwave-ring", "Energy Shockwave Rings"),
     ("screen-flash", "Screen Edge Flash"),
 )
 
@@ -84,12 +88,19 @@ def _pad_stylesheet(accent_hex: str, *, firing: bool = False) -> str:
 class SoundboardPadDialog(QDialog):
     """Add or edit one Soundboard pad (sound + synchronized visual reaction)."""
 
-    def __init__(self, pad: SoundboardPad | None = None, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        pad: SoundboardPad | None = None,
+        parent: QWidget | None = None,
+        *,
+        test_callback=None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Edit Soundboard Pad" if pad is not None else "Add Soundboard Pad")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(440)
         self._pad_id = pad.id if pad is not None else new_id("pad")
         self._accent = pad.color if pad is not None else "#5eead0"
+        self._test_callback = test_callback
 
         root = QVBoxLayout(self)
         root.setSpacing(10)
@@ -214,12 +225,21 @@ class SoundboardPadDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        if callable(self._test_callback):
+            self.test_btn = QPushButton("▶ Test Pad")
+            self.test_btn.setToolTip("Audition this pad's sound and visual reaction live")
+            self.test_btn.clicked.connect(self._test_pad)
+            buttons.addButton(self.test_btn, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
         self._form = form
         self._sync_visibility()
+
+    def _test_pad(self) -> None:
+        if callable(self._test_callback):
+            self._test_callback(self.build_pad())
 
     def _refresh_color_btn(self) -> None:
         self.color_btn.setText(self._accent)
@@ -392,11 +412,18 @@ class SoundboardPanelMixin:
         card_lay.addWidget(self.sb_status_label)
         layout.addWidget(card)
 
-        # ---- Category Filters + Add Pad Row --------------------------------
-        filter_row = QHBoxLayout()
-        filter_row.setContentsMargins(0, 0, 0, 0)
-        filter_row.setSpacing(4)
-        for cat in _CATEGORIES:
+        # ---- Search + Category Filters + Pad Actions -----------------------
+        self.sb_search_edit = QLineEdit()
+        self.sb_search_edit.setPlaceholderText("Filter soundboard pads…")
+        self.sb_search_edit.setClearButtonEnabled(True)
+        self.sb_search_edit.textChanged.connect(lambda _t: self._rebuild_soundboard_grid())
+        layout.addWidget(self.sb_search_edit)
+
+        filter_grid = QGridLayout()
+        filter_grid.setContentsMargins(0, 0, 0, 0)
+        filter_grid.setHorizontalSpacing(4)
+        filter_grid.setVerticalSpacing(4)
+        for idx, cat in enumerate(_CATEGORIES):
             btn = QPushButton(cat)
             btn.setCheckable(True)
             btn.setChecked(cat == "All")
@@ -404,9 +431,9 @@ class SoundboardPanelMixin:
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, c=cat: self._sb_select_category(c))
             self._sb_category_buttons[cat] = btn
-            filter_row.addWidget(btn)
-        filter_row.addStretch(1)
-        layout.addLayout(filter_row)
+            r, c = divmod(idx, 4)
+            filter_grid.addWidget(btn, r, c)
+        layout.addLayout(filter_grid)
 
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 0, 0, 0)
@@ -416,8 +443,13 @@ class SoundboardPanelMixin:
         self.sb_add_btn.clicked.connect(self._sb_add_pad)
         action_row.addWidget(self.sb_add_btn, 1)
 
-        self.sb_reset_btn = QPushButton("Restore Defaults")
-        self.sb_reset_btn.setToolTip("Restore the 12 built-in studio soundboard pads")
+        self.sb_add_missing_btn = QPushButton("+ Built-ins")
+        self.sb_add_missing_btn.setToolTip("Add any new built-in studio pads without removing your custom pads")
+        self.sb_add_missing_btn.clicked.connect(self._sb_add_missing_defaults)
+        action_row.addWidget(self.sb_add_missing_btn)
+
+        self.sb_reset_btn = QPushButton("Restore 24")
+        self.sb_reset_btn.setToolTip("Restore all 24 built-in studio soundboard pads")
         self.sb_reset_btn.clicked.connect(self._sb_restore_defaults)
         action_row.addWidget(self.sb_reset_btn)
         layout.addLayout(action_row)
@@ -477,9 +509,12 @@ class SoundboardPanelMixin:
 
         all_pads = self.project.soundboard.pads
         index_by_id = {pad.id: idx + 1 for idx, pad in enumerate(all_pads)}
+        query = (self.sb_search_edit.text().strip().lower() if hasattr(self, "sb_search_edit") else "")
         visible = [
             pad for pad in all_pads
-            if self._sb_category == "All" or pad.category == self._sb_category
+            if (self._sb_category == "All" or pad.category == self._sb_category)
+            and (not query or query in pad.name.lower() or query in pad.category.lower()
+                 or query in pad.sound_source.lower() or query in pad.reaction_text.lower())
         ]
         if not visible:
             empty = QLabel("No pads in this category. Click '+ Add Pad' to create one.")
@@ -538,7 +573,7 @@ class SoundboardPanelMixin:
             player = soundboard.SoundboardPlayer(
                 gain_db=float(sb.gain_db),
                 muted=bool(sb.muted),
-                local_monitor=True,
+                local_monitor=bool(sb.local_monitor),
                 monitor_device=str(self.project.audio.monitor_device or ""),
                 desktop_device="",
             )
@@ -669,6 +704,9 @@ class SoundboardPanelMixin:
             player = getattr(eng, "soundboard_player", None)
             if player is not None and player.monitor_error and hasattr(self, "sb_status_label"):
                 self.sb_status_label.setText(f"⚠ {player.monitor_error}")
+        standalone = getattr(self, "_standalone_sb_player", None)
+        if standalone is not None:
+            standalone.set_local_monitor(bool(enabled))
         self._mark_dirty()
 
     def _sb_reactions_toggled(self, enabled: bool) -> None:
@@ -680,8 +718,19 @@ class SoundboardPanelMixin:
         self._mark_dirty()
 
     # ------------------------------------------------------------ pad editing
+    def _audition_pad(self, pad: SoundboardPad) -> None:
+        eng = getattr(self, "engine", None)
+        if eng is not None and not getattr(eng, "_stopped", False):
+            sb_player = getattr(eng, "soundboard_player", None)
+            if sb_player is not None:
+                eng.trigger_soundboard_pad(pad)
+                return
+            if self.project.soundboard.reactions_enabled and hasattr(eng, "trigger_reaction_pad"):
+                eng.trigger_reaction_pad(pad)
+        self._ensure_standalone_sb_player().trigger_pad(pad)
+
     def _sb_add_pad(self) -> None:
-        dlg = SoundboardPadDialog(None, parent=self)
+        dlg = SoundboardPadDialog(None, parent=self, test_callback=self._audition_pad)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         pad = dlg.build_pad()
@@ -694,12 +743,33 @@ class SoundboardPanelMixin:
         idx = next((i for i, p in enumerate(pads) if p.id == pad_id), -1)
         if idx < 0:
             return
-        dlg = SoundboardPadDialog(pads[idx], parent=self)
+        dlg = SoundboardPadDialog(pads[idx], parent=self, test_callback=self._audition_pad)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         pads[idx] = dlg.build_pad()
         self._rebuild_soundboard_grid()
         self._mark_dirty()
+
+    def _sb_add_missing_defaults(self) -> int:
+        existing_ids = {p.id for p in self.project.soundboard.pads}
+        existing_sources = {
+            (p.sound_kind, p.sound_source) for p in self.project.soundboard.pads
+            if p.sound_kind == "builtin"
+        }
+        added = 0
+        for pad in default_soundboard_pads():
+            if pad.id in existing_ids or (pad.sound_kind, pad.sound_source) in existing_sources:
+                continue
+            self.project.soundboard.pads.append(pad)
+            added += 1
+        if added:
+            self._rebuild_soundboard_grid()
+            self._mark_dirty()
+            if hasattr(self, "sb_status_label"):
+                self.sb_status_label.setText(f"Added {added} new built-in studio pad(s)")
+        elif hasattr(self, "sb_status_label"):
+            self.sb_status_label.setText("All 24 built-in studio pads are already present")
+        return added
 
     def _sb_duplicate_pad(self, pad_id: str) -> None:
         pads = self.project.soundboard.pads

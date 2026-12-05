@@ -107,7 +107,14 @@ class AudioMixin:
         # EOS push).  Measured with the GPU preview: 6 of 8 starts dead with
         # True, 0 of 8 with False.  A live mixer outputs at its deadline either
         # way, so a slow microphone does not stall it.
-        mixer = make("audiomixer", "audio_mixer", ignore_inactive_pads=False)
+        # 150 ms mixer latency accommodates GStreamer SoundTouch ``pitch`` (~82 ms
+        # internal buffering without GST_QUERY_LATENCY reporting) + ``webrtcdsp``
+        # so live Voice Changer audio is never dropped as late by audiomixer.
+        mixer = make(
+            "audiomixer", "audio_mixer",
+            ignore_inactive_pads=False,
+            latency=150 * Gst.MSECOND,
+        )
         self._add(mixer)
         self.audio_mixer = mixer
         self._content_mixer = mixer
@@ -125,7 +132,11 @@ class AudioMixin:
         if desktop:
             # Separate pre-desktop bus so virtual mic "no_desktop" routing sends
             # Mic + Music + Video to call apps without echoing desktop audio back!
-            content_mixer = make("audiomixer", "content_audio_mixer", ignore_inactive_pads=False)
+            content_mixer = make(
+                "audiomixer", "content_audio_mixer",
+                ignore_inactive_pads=False,
+                latency=150 * Gst.MSECOND,
+            )
             content_caps = caps_filter("audio/x-raw,format=F32LE,rate=48000,channels=2",
                                        "content_audio_caps")
             pre_tee = make("tee", "pre_desktop_audio_tee", allow_not_linked=True)
@@ -1178,7 +1189,10 @@ class AudioMixin:
                 sink.set_property("async", False)
                 if device:
                     sink.set_property("device", device)
-                if self._audio_branch(raw, "audio_monitor", sink):
+                attached = self._attach_audio_branch(raw, "audio_monitor", sink)
+                if attached is not None:
+                    pad, elements = attached
+                    self._audio_monitor_branch = (raw, pad, elements)
                     report.audio_monitor = device or "default output"
                     player = getattr(self, "music_player", None)
                     if player is not None and hasattr(player, "set_master_monitor_active"):
@@ -1217,6 +1231,8 @@ class AudioMixin:
                     report.virtual_mic = vmic_name
                 else:
                     report.virtual_mic_error = "could not link the virtual microphone"
+        if bool(getattr(audio.voice_changer, "hear_self", False)):
+            self.set_voice_monitor(True)
 
     def set_mic_gain(self, db: float) -> None:
         self.project.audio.mic_gain_db = db
@@ -1392,3 +1408,156 @@ class AudioMixin:
         if not want_active and rack is None:
             return True
         return self.reconfigure_mic()
+
+    def _detach_tee_branch(self, branch: tuple | None) -> None:
+        """Safely unlink and remove a dynamically attached tee branch without pipeline rebuild."""
+        if branch is None or self.pipeline is None:
+            return
+        tee, pad, elements = branch
+
+        def _unlink_pad() -> None:
+            if pad is not None:
+                peer = pad.get_peer()
+                if peer is not None:
+                    try:
+                        pad.unlink(peer)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        if pad is not None:
+            done = threading.Event()
+            lock = threading.Lock()
+            ran = {"done": False}
+
+            def _on_idle(_pad, _info):
+                with lock:
+                    if not ran["done"]:
+                        ran["done"] = True
+                        _unlink_pad()
+                done.set()
+                return Gst.PadProbeReturn.REMOVE
+
+            probe = pad.add_probe(Gst.PadProbeType.IDLE, _on_idle)
+            if not done.wait(0.35):
+                if probe:
+                    try:
+                        pad.remove_probe(probe)
+                    except Exception:  # noqa: BLE001
+                        pass
+                with lock:
+                    if not ran["done"]:
+                        ran["done"] = True
+                        _unlink_pad()
+            if tee is not None:
+                try:
+                    tee.release_request_pad(pad)
+                except Exception:  # noqa: BLE001
+                    pass
+        for element in reversed(elements):
+            try:
+                element.set_state(Gst.State.NULL)
+            except Exception:  # noqa: BLE001
+                pass
+            if self.pipeline is not None and element.get_parent() is self.pipeline:
+                try:
+                    self.pipeline.remove(element)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def detach_audio_monitor(self) -> None:
+        """Detach the Master Monitor output live without rebuilding the camera/audio pipeline."""
+        branch = getattr(self, "_audio_monitor_branch", None)
+        self._audio_monitor_branch = None
+        self._detach_tee_branch(branch)
+        self.report.audio_monitor = ""
+        self.report.audio_monitor_error = ""
+        player = getattr(self, "music_player", None)
+        if player is not None and hasattr(player, "set_master_monitor_active"):
+            player.set_master_monitor_active(False)
+        sb_player = getattr(self, "soundboard_player", None)
+        if sb_player is not None and hasattr(sb_player, "set_master_monitor_active"):
+            sb_player.set_local_monitor(
+                sb_player.local_monitor,
+                master_monitor_active=False,
+            )
+
+    def detach_voice_monitor(self) -> None:
+        """Detach the live low-latency 'Hear Myself' voice monitor branch without rebuild."""
+        branch = getattr(self, "_voice_monitor_branch", None)
+        self._voice_monitor_branch = None
+        self._detach_tee_branch(branch)
+        self.report.voice_monitor = ""
+        self.report.voice_monitor_error = ""
+
+    def set_voice_monitor(self, enabled: bool) -> bool:
+        """Toggle live low-latency headphone monitoring of ONLY the transformed mic voice."""
+        self.project.audio.voice_changer.hear_self = bool(enabled)
+        if not enabled:
+            self.detach_voice_monitor()
+            if self.report.audio_monitor or getattr(self, "_audio_monitor_branch", None) is not None:
+                # Master Monitor was routing the user's own mic to speakers/headphones:
+                # detach it live (zero rebuild) so Hear Myself Off immediately silences self-monitoring.
+                self.detach_audio_monitor()
+                self.project.audio.monitor_device = ""
+            return True
+        if self.pipeline is None or getattr(self, "_stopped", False):
+            return False
+        if getattr(self, "_voice_monitor_branch", None) is not None:
+            return True
+        report = self.report
+        if report.audio_monitor:
+            # Master Monitor already routes the full mix (including the live
+            # transformed mic) to the output device — reuse it cleanly so we
+            # don't create a double-voice slapback echo or show a false error.
+            report.voice_monitor = f"via Master Monitor ({report.audio_monitor})"
+            report.voice_monitor_error = ""
+            return True
+        tee = getattr(self, "_mic_raw_tee", None)
+        if tee is None:
+            report.voice_monitor = ""
+            report.voice_monitor_error = "enable Microphone to hear your live voice"
+            return False
+        audio = self.project.audio
+        desktop = self._effective_desktop_device()
+        monitor = (audio.monitor_device or "default").strip()
+        desktop_sink = desktop[:-8] if desktop.endswith(".monitor") else desktop
+        resolved_monitor = self._default_audio_sink() if (desktop and monitor == "default") else monitor
+        if desktop and resolved_monitor and (
+                resolved_monitor == desktop_sink or desktop == f"{resolved_monitor}.monitor"):
+            report.voice_monitor = ""
+            report.voice_monitor_error = (
+                "voice monitor disabled (would loop into desktop audio capture)"
+            )
+            return False
+        if not audio_server_socket("pulse"):
+            report.voice_monitor = ""
+            report.voice_monitor_error = "no PulseAudio/PipeWire-Pulse server is running"
+            return False
+        if Gst.ElementFactory.find("pulsesink") is None:
+            report.voice_monitor = ""
+            report.voice_monitor_error = "GStreamer pulsesink is not installed"
+            return False
+
+        gen = getattr(self, "_voice_monitor_gen", 0) + 1
+        self._voice_monitor_gen = gen
+        sink = make("pulsesink", f"voice_monitor_sink_{gen}", sync=False)
+        sink.set_property("async", False)
+        # Low-latency headphone monitoring (~30 ms buffer, 10 ms period)
+        try:
+            sink.set_property("buffer-time", 30_000)
+            sink.set_property("latency-time", 10_000)
+        except Exception:  # noqa: BLE001
+            pass
+        device = "" if monitor in ("", "default") else monitor
+        if device:
+            sink.set_property("device", device)
+        attached = self._attach_audio_branch(tee, f"voice_monitor_{gen}", sink, channels=2)
+        if attached is None:
+            report.voice_monitor = ""
+            report.voice_monitor_error = "could not attach live voice monitor"
+            return False
+        pad, elements = attached
+        self._voice_monitor_branch = (tee, pad, elements)
+        report.voice_monitor = device or "headphones / speakers"
+        report.voice_monitor_error = ""
+        return True

@@ -15,7 +15,7 @@ from . import privileged
 
 APP_NAME = "AnyCam"
 APP_ID = "anycam"
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 
 CANVAS_W = 1920
 CANVAS_H = 1080
@@ -492,11 +492,28 @@ def list_audio_sinks(*, include_virtual: bool = False) -> list[AudioSource]:
     return sinks
 
 
+def default_audio_source() -> str:
+    """Return the active PipeWire/PulseAudio default input source, or ''."""
+    if not has_command("pactl"):
+        return ""
+    code, out = _run_stdout(["pactl", "get-default-source"], timeout=2.0)
+    if code != 0:
+        return ""
+    return (out or "").strip()
+
+
 def microphone() -> str:
     env = os.environ.get("ANYCAM_MIC")
     if env:
         return env
     sources = list_audio_sources()
+    default_src = default_audio_source()
+    if default_src:
+        for source in sources:
+            if source.name == default_src:
+                if not source.is_monitor and not _is_anycam_virtual_audio(source.name, source.description):
+                    return source.name
+                break
     for source in sources:
         if _is_anycam_virtual_audio(source.name, source.description):
             continue

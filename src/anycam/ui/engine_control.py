@@ -401,6 +401,7 @@ class EngineMixin:
             ("music bookmark", lambda: self._save_music_bookmark() if hasattr(self, "_save_music_bookmark") else None),
             ("music player", self._stop_window_music_player),
             ("soundboard preview", lambda: self._shutdown_standalone_sb_player() if hasattr(self, "_shutdown_standalone_sb_player") else None),
+            ("voice audition", lambda: __import__("anycam.voice_changer", fromlist=["stop_audition"]).stop_audition()),
             ("engine", lambda: self.stop_engine() if self.engine is not None else None),
             ("recorder", self._finish_recorder),
             ("virtual camera", self._finish_vcam_output),

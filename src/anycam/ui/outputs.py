@@ -137,13 +137,11 @@ class OutputsMixin:
     def _project_needs_audio(self, recorder=None) -> bool:
         """True whenever any configured input, layer, output or recorder needs the audio mixer."""
         audio = self.project.audio
-        sb = getattr(self.project, "soundboard", None)
         if (self.audio_on or bool(audio.media_file) or bool(audio.media_playlist)
                 or bool(getattr(audio, "media_monitor", False))
                 or bool(audio.desktop_device) or bool(audio.monitor_device)
                 or bool(audio.virtual_mic)
                 or bool(getattr(audio, "virtual_speaker", False))
-                or bool(getattr(sb, "local_monitor", False))
                 or (getattr(self, "_guest_service", None) is not None
                     and bool(getattr(self._guest_service, "running", False)))):
             return True

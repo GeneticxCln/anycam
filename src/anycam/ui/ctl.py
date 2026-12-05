@@ -67,6 +67,12 @@ class CtlMixin:
                     self.toggle_voice_changer()
                 elif arg in ("off", "natural", "reset", "none"):
                     self.set_voice_preset("off")
+                elif arg in ("hear", "monitor", "hear:toggle", "monitor:toggle"):
+                    self.set_voice_monitor(not bool(self.project.audio.voice_changer.hear_self))
+                elif arg in ("hear:on", "monitor:on"):
+                    self.set_voice_monitor(True)
+                elif arg in ("hear:off", "monitor:off"):
+                    self.set_voice_monitor(False)
                 elif not self.set_voice_preset(argument):
                     return {"ok": False, "error": f"no voice preset \"{argument}\""}
             elif action == "karaoke":

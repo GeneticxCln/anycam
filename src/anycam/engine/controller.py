@@ -246,6 +246,8 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._pre_desktop_tee: Gst.Element | None = None
         self._mic_raw_tee: Gst.Element | None = None
         self._vmic_branch: tuple | None = None
+        self._voice_monitor_branch: tuple | None = None
+        self._audio_monitor_branch: tuple | None = None
         self.mic_source: Gst.Element | None = None
         self.mic_volume: Gst.Element | None = None
         self._voice_changer_rack = None
@@ -730,6 +732,8 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         self._pre_desktop_tee = None
         self._mic_raw_tee = None
         self._vmic_branch = None
+        self._voice_monitor_branch = None
+        self._audio_monitor_branch = None
         self.audio_tee = None
         self.mic_source = None
         self.mic_volume = None

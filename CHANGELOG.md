@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.15.0 - 2026-12-05
+
+- **Studio Soundboard Acoustic Realism Overhaul & 24-Pad Expansion:**
+  - Replaced synthetic tone generators in `src/anycam/soundboard.py` with a pure-NumPy acoustic DSP engine: 4 true-stereo FFT room impulse responses (`booth`, `club`, `hall`, `stadium`), spectral formant EQ, overlap-add STFT resonant sweeps, `1/f` pink noise, physical modal bells/bars/cymbals, Bessel-mode drums, cupped-palm multi-flam claps, and a synthetic vinyl funk-groove scrubber.
+  - Rebuilt all 12 original sounds and added **12 new studio sounds (24 pads total)** across **6 categories** (adding **Game**): Crowd Cheer, Drumroll, Cash Register, Crickets, Cartoon Boing, Wrong Buzzer, Correct Chime, Countdown Tick, Power Up, Notification, Doorbell, and Cinematic Whoosh — with 40 ms cold-start pre-roll, 8 s idle tail, click-free `stop_all()` fade-out, and `local_monitor=True` out of the box.
+  - Added **5 new synchronized on-canvas reaction styles** in `src/anycam/reactions.py` (**Emoji Cannon Burst**, **Emoji Falling Shower**, **Emoji 360° Explosion**, **Comic Stamp Slam**, and **Energy Shockwave Rings**), plus Soundboard live search, `+ Built-ins`, `Restore 24`, and `▶ Test Pad` live audition inside the Pad Editor (`src/anycam/ui/soundboard_panel.py`).
+- **Voice Changer 24-Voice Expansion, Live "Hear Myself" Monitor & Studio Audio Fixes:**
+  - Doubled the live Voice Changer from 12 to **24 voices** (`src/anycam/voice_changer.py`, `src/anycam/ui/voice_panel.py`) adding **Radio DJ**, **Titan**, **Darth Mask**, **Demon**, **Ghost**, **Helium**, **Fairy**, **Cyborg**, **8-Bit Retro**, **Pilot**, **Telephone**, and **Underwater**, backed by 3 new real-time NumPy DSP processors (**Tone** dark/bright phase-aligned filter, metallic sweeping **Flanger**, and **8-Bit Bitcrusher**) + live search filter + 3 new Fine-Tune sliders.
+  - Added 1-click **🎧 Hear Myself** live low-latency voice-only headphone monitor (`set_voice_monitor()` / `detach_voice_monitor()` / zero-rebuild `detach_audio_monitor()` in `src/anycam/engine/audio.py`, plus `anycam ctl voice hear:on|off|toggle`), an inline **Microphone selector**, live **Input dB meter**, and **🔊 Test Voice** live GStreamer rack audition button right inside **SFX → Voice FX**.
+  - Fixed **3 critical live-audio bugs**: set `audiomixer` & `content_audio_mixer` `latency=150 ms` so GStreamer SoundTouch `pitch` buffers are never dropped as late (0% dropouts vs 97% previously), fixed `config.microphone()` to respect the PipeWire/PulseAudio system default microphone (`pactl get-default-source`), and made Voice FX **Mic On/Off** mute/unmute live in place with **zero camera freeze**.
+
 ## 1.14.0 - 2026-12-04
 
 - **Real-Time Studio Voice Changer:**

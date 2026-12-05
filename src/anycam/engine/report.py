@@ -51,6 +51,8 @@ class EngineReport:
     # microphone node; "" is fine, otherwise why one could not be made.
     audio_monitor: str = ""
     audio_monitor_error: str = ""
+    voice_monitor: str = ""
+    voice_monitor_error: str = ""
     virtual_mic: str = ""
     virtual_mic_error: str = ""
     virtual_speaker: str = ""
@@ -97,6 +99,8 @@ class EngineReport:
             "mic_processing": self.mic_processing,
             "audio_monitor": self.audio_monitor,
             "audio_monitor_error": self.audio_monitor_error,
+            "voice_monitor": self.voice_monitor,
+            "voice_monitor_error": self.voice_monitor_error,
             "virtual_mic": self.virtual_mic,
             "virtual_mic_error": self.virtual_mic_error,
             "virtual_speaker": self.virtual_speaker,

@@ -530,7 +530,10 @@ class VoiceChangerConfig:
     robot_depth: float = 0.0         # 0.0 .. 1.0
     robot_hz: float = 65.0           # 20.0 .. 180.0
     chorus_depth: float = 0.0        # 0.0 .. 1.0
+    flanger_depth: float = 0.0       # 0.0 .. 1.0
     radio_amount: float = 0.0        # 0.0 .. 1.0
+    bitcrush: float = 0.0            # 0.0 .. 1.0
+    tone: float = 0.0                # -1.0 (dark/underwater) .. +1.0 (bright/air)
     alien_lfo: float = 0.0           # 0.0 .. 1.0
     echo_intensity: float = 0.0      # 0.0 .. 0.95
     echo_delay_ms: int = 180         # 20 .. 600
@@ -538,6 +541,7 @@ class VoiceChangerConfig:
     reverb_level: float = 0.0        # 0.0 .. 1.0
     reverb_room: float = 0.55        # 0.1 .. 0.98
     mix: float = 1.0                 # 0.0 .. 1.0
+    hear_self: bool = False          # Live low-latency headphone monitor of transformed voice only
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "VoiceChangerConfig":
@@ -548,7 +552,10 @@ class VoiceChangerConfig:
         cfg.robot_depth = geometry.clamp(cfg.robot_depth, 0.0, 1.0)
         cfg.robot_hz = geometry.clamp(cfg.robot_hz, 20.0, 180.0)
         cfg.chorus_depth = geometry.clamp(cfg.chorus_depth, 0.0, 1.0)
+        cfg.flanger_depth = geometry.clamp(cfg.flanger_depth, 0.0, 1.0)
         cfg.radio_amount = geometry.clamp(cfg.radio_amount, 0.0, 1.0)
+        cfg.bitcrush = geometry.clamp(cfg.bitcrush, 0.0, 1.0)
+        cfg.tone = geometry.clamp(cfg.tone, -1.0, 1.0)
         cfg.alien_lfo = geometry.clamp(cfg.alien_lfo, 0.0, 1.0)
         cfg.echo_intensity = geometry.clamp(cfg.echo_intensity, 0.0, 0.95)
         cfg.echo_delay_ms = max(20, min(600, int(cfg.echo_delay_ms)))
@@ -556,6 +563,7 @@ class VoiceChangerConfig:
         cfg.reverb_level = geometry.clamp(cfg.reverb_level, 0.0, 1.0)
         cfg.reverb_room = geometry.clamp(cfg.reverb_room, 0.1, 0.98)
         cfg.mix = geometry.clamp(cfg.mix, 0.0, 1.0)
+        cfg.hear_self = bool(cfg.hear_self)
         return cfg
 
 
@@ -967,9 +975,19 @@ class GuestConfig:
         return cfg
 
 
-_SOUNDBOARD_CATEGORIES = ("Hype", "Comedy", "Alerts", "SFX", "Custom")
+_SOUNDBOARD_CATEGORIES = ("Hype", "Comedy", "Game", "Alerts", "SFX", "Custom")
 _SOUNDBOARD_SOUND_KINDS = ("builtin", "file", "none")
-_SOUNDBOARD_REACTION_KINDS = ("none", "preset", "emoji-burst", "callout-badge", "screen-flash")
+_SOUNDBOARD_REACTION_KINDS = (
+    "none",
+    "preset",
+    "emoji-burst",
+    "emoji-rain",
+    "emoji-radial",
+    "callout-badge",
+    "stamp-slam",
+    "shockwave-ring",
+    "screen-flash",
+)
 
 
 @dataclass
@@ -1026,13 +1044,13 @@ class SoundboardPad:
 
 
 def default_soundboard_pads() -> list[SoundboardPad]:
-    """Return the 12 built-in studio soundboard pads with matched visual reactions."""
+    """Return the 24 built-in studio soundboard pads with matched realistic SFX & visual reactions."""
     return [
+        # ---- Hype (6) ------------------------------------------------------
         SoundboardPad(
             id="sb_airhorn", name="Airhorn", category="Hype", icon="🎺", color="#f97316",
             sound_kind="builtin", sound_source="airhorn", volume=0.95,
-            reaction_kind="preset", reaction_preset="bass-shockwave",
-            reaction_emoji="🎺", reaction_duration=2.4, reaction_flash=True,
+            reaction_kind="shockwave-ring", reaction_emoji="🎺", reaction_duration=2.4, reaction_flash=True,
         ),
         SoundboardPad(
             id="sb_applause", name="Applause", category="Hype", icon="👏", color="#22c55e",
@@ -1041,11 +1059,30 @@ def default_soundboard_pads() -> list[SoundboardPad]:
             reaction_emoji="👏", reaction_duration=3.2,
         ),
         SoundboardPad(
+            id="sb_crowd_cheer", name="Crowd Cheer", category="Hype", icon="🙌", color="#10b981",
+            sound_kind="builtin", sound_source="crowd_cheer", volume=1.0,
+            reaction_kind="preset", reaction_preset="party-streamers",
+            reaction_emoji="🙌 🔥", reaction_text="HYPE!", reaction_duration=3.2,
+        ),
+        SoundboardPad(
             id="sb_victory", name="Victory", category="Hype", icon="🏆", color="#eab308",
             sound_kind="builtin", sound_source="victory", volume=1.0,
             reaction_kind="preset", reaction_preset="fireworks",
             reaction_emoji="🏆", reaction_text="VICTORY!", reaction_duration=3.5,
         ),
+        SoundboardPad(
+            id="sb_drumroll", name="Drumroll", category="Hype", icon="🥁", color="#f59e0b",
+            sound_kind="builtin", sound_source="drumroll", volume=1.0,
+            reaction_kind="preset", reaction_preset="stage-spotlights",
+            reaction_emoji="🥁", reaction_text="DRUMROLL...", reaction_duration=2.7,
+        ),
+        SoundboardPad(
+            id="sb_cash_register", name="Cha-Ching!", category="Hype", icon="💸", color="#16a34a",
+            sound_kind="builtin", sound_source="cash_register", volume=1.0,
+            reaction_kind="preset", reaction_preset="money",
+            reaction_emoji="💸 💰", reaction_text="CHA-CHING!", reaction_duration=2.8,
+        ),
+        # ---- Comedy (7) ----------------------------------------------------
         SoundboardPad(
             id="sb_rimshot", name="Ba-Dum-Tss", category="Comedy", icon="🥁", color="#38bdf8",
             sound_kind="builtin", sound_source="rimshot", volume=1.0,
@@ -1055,37 +1092,68 @@ def default_soundboard_pads() -> list[SoundboardPad]:
         SoundboardPad(
             id="sb_sad_trombone", name="Sad Trombone", category="Comedy", icon="😢", color="#6366f1",
             sound_kind="builtin", sound_source="sad_trombone", volume=1.0,
-            reaction_kind="emoji-burst", reaction_emoji="😢 🎺", reaction_duration=3.0,
+            reaction_kind="emoji-rain", reaction_emoji="😢 🎺", reaction_duration=3.0,
+        ),
+        SoundboardPad(
+            id="sb_crickets", name="Crickets", category="Comedy", icon="🦗", color="#84cc16",
+            sound_kind="builtin", sound_source="crickets", volume=1.0,
+            reaction_kind="callout-badge", reaction_emoji="🦗", reaction_text="*CRICKETS*",
+            reaction_duration=2.8,
+        ),
+        SoundboardPad(
+            id="sb_boing", name="Boing", category="Comedy", icon="🌀", color="#06b6d4",
+            sound_kind="builtin", sound_source="boing", volume=1.0,
+            reaction_kind="emoji-radial", reaction_emoji="🌀 😂", reaction_text="BOING!",
+            reaction_duration=2.0,
         ),
         SoundboardPad(
             id="sb_vine_boom", name="Vine Boom", category="Comedy", icon="💥", color="#ef4444",
             sound_kind="builtin", sound_source="vine_boom", volume=1.1,
-            reaction_kind="preset", reaction_preset="bass-shockwave",
-            reaction_emoji="💥", reaction_duration=1.8, reaction_flash=True,
+            reaction_kind="shockwave-ring", reaction_emoji="💥", reaction_duration=1.8, reaction_flash=True,
         ),
         SoundboardPad(
-            id="sb_laugh_pop", name="Laugh Pop", category="Comedy", icon="😂", color="#f59e0b",
+            id="sb_laugh_pop", name="Pop Cascade", category="Comedy", icon="😂", color="#f59e0b",
             sound_kind="builtin", sound_source="laugh_pop", volume=1.0,
-            reaction_kind="emoji-burst", reaction_emoji="😂 🤣", reaction_duration=2.8,
+            reaction_kind="emoji-burst", reaction_emoji="😂 🤣", reaction_duration=2.6,
         ),
         SoundboardPad(
             id="sb_record_scratch", name="Record Scratch", category="Comedy", icon="💿", color="#ec4899",
             sound_kind="builtin", sound_source="record_scratch", volume=1.0,
-            reaction_kind="screen-flash", reaction_emoji="💿", reaction_text="HOLD UP!",
-            reaction_duration=1.6, reaction_flash=True,
+            reaction_kind="stamp-slam", reaction_emoji="💿", reaction_text="HOLD UP!",
+            reaction_duration=1.8, reaction_flash=True,
+        ),
+        # ---- Game (5) ------------------------------------------------------
+        SoundboardPad(
+            id="sb_buzzer", name="Wrong Buzzer", category="Game", icon="❌", color="#dc2626",
+            sound_kind="builtin", sound_source="buzzer", volume=1.0,
+            reaction_kind="stamp-slam", reaction_emoji="❌", reaction_text="WRONG!",
+            reaction_duration=1.8, reaction_flash=True,
         ),
         SoundboardPad(
-            id="sb_laser_zap", name="Laser Zap", category="SFX", icon="⚡", color="#06b6d4",
-            sound_kind="builtin", sound_source="laser_zap", volume=0.95,
-            reaction_kind="preset", reaction_preset="stage-lightning",
-            reaction_emoji="⚡", reaction_duration=1.8, reaction_flash=True,
+            id="sb_correct_chime", name="Correct!", category="Game", icon="✅", color="#22c55e",
+            sound_kind="builtin", sound_source="correct_chime", volume=1.0,
+            reaction_kind="callout-badge", reaction_emoji="✅ ✨", reaction_text="CORRECT!",
+            reaction_duration=2.2, reaction_flash=True,
         ),
         SoundboardPad(
-            id="sb_level_up", name="Level Up", category="Alerts", icon="⭐", color="#a855f7",
+            id="sb_countdown_tick", name="3-2-1 Go!", category="Game", icon="⏱️", color="#3b82f6",
+            sound_kind="builtin", sound_source="countdown_tick", volume=1.0,
+            reaction_kind="callout-badge", reaction_emoji="⏱️", reaction_text="3 · 2 · 1 · GO!",
+            reaction_duration=2.9,
+        ),
+        SoundboardPad(
+            id="sb_level_up", name="Level Up", category="Game", icon="⭐", color="#a855f7",
             sound_kind="builtin", sound_source="level_up", volume=1.0,
             reaction_kind="preset", reaction_preset="party-streamers",
             reaction_emoji="⭐", reaction_text="LEVEL UP!", reaction_duration=2.5,
         ),
+        SoundboardPad(
+            id="sb_power_up", name="Power Up", category="Game", icon="⚡", color="#8b5cf6",
+            sound_kind="builtin", sound_source="power_up", volume=1.0,
+            reaction_kind="preset", reaction_preset="neon-pulse-rings",
+            reaction_emoji="⚡ 🔥", reaction_text="POWER UP!", reaction_duration=2.4, reaction_flash=True,
+        ),
+        # ---- Alerts (3) ----------------------------------------------------
         SoundboardPad(
             id="sb_studio_ding", name="Studio Ding", category="Alerts", icon="🔔", color="#14b8a6",
             sound_kind="builtin", sound_source="studio_ding", volume=1.0,
@@ -1093,10 +1161,35 @@ def default_soundboard_pads() -> list[SoundboardPad]:
             reaction_duration=2.2,
         ),
         SoundboardPad(
+            id="sb_notification", name="Smooth Ping", category="Alerts", icon="💬", color="#0ea5e9",
+            sound_kind="builtin", sound_source="notification", volume=1.0,
+            reaction_kind="callout-badge", reaction_emoji="💬", reaction_text="NEW MESSAGE",
+            reaction_duration=2.0,
+        ),
+        SoundboardPad(
+            id="sb_doorbell", name="Doorbell", category="Alerts", icon="🚪", color="#f97316",
+            sound_kind="builtin", sound_source="doorbell", volume=1.0,
+            reaction_kind="callout-badge", reaction_emoji="🚪", reaction_text="SOMEONE'S HERE!",
+            reaction_duration=2.4,
+        ),
+        # ---- SFX (3) -------------------------------------------------------
+        SoundboardPad(
             id="sb_drama_sting", name="Drama Sting", category="SFX", icon="😱", color="#dc2626",
             sound_kind="builtin", sound_source="drama_sting", volume=1.0,
-            reaction_kind="screen-flash", reaction_emoji="😱", reaction_text="PLOT TWIST!",
-            reaction_duration=2.2, reaction_flash=True,
+            reaction_kind="stamp-slam", reaction_emoji="😱", reaction_text="PLOT TWIST!",
+            reaction_duration=2.4, reaction_flash=True,
+        ),
+        SoundboardPad(
+            id="sb_cinematic_whoosh", name="Whoosh", category="SFX", icon="🌪️", color="#38bdf8",
+            sound_kind="builtin", sound_source="cinematic_whoosh", volume=1.0,
+            reaction_kind="preset", reaction_preset="shooting-stars",
+            reaction_emoji="🌪️", reaction_duration=1.8, reaction_flash=True,
+        ),
+        SoundboardPad(
+            id="sb_laser_zap", name="Plasma Zap", category="SFX", icon="⚡", color="#06b6d4",
+            sound_kind="builtin", sound_source="laser_zap", volume=0.95,
+            reaction_kind="preset", reaction_preset="stage-lightning",
+            reaction_emoji="⚡", reaction_duration=1.8, reaction_flash=True,
         ),
     ]
 
@@ -1107,7 +1200,7 @@ class SoundboardConfig:
 
     gain_db: float = 0.0
     muted: bool = False
-    local_monitor: bool = False
+    local_monitor: bool = True
     reactions_enabled: bool = True
     pads: list[SoundboardPad] = field(default_factory=default_soundboard_pads)
 
