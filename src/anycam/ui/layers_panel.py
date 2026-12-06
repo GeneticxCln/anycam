@@ -692,7 +692,43 @@ class LayersMixin:
         self.preview.set_selection(copies, copies[-1])
         self._record_history(before)
         if self.engine is not None:
-            self.restart_engine()
+            import os
+
+            needs_rebuild = False
+            for clone_id in copies:
+                clone = self.scene.layer(clone_id)
+                if clone is None:
+                    continue
+                if clone.kind == "screen":
+                    session = self._screen_sessions.get(clone.id)
+                    size = self._screen_sizes().get(clone.id)
+                    try:
+                        fd = session.take_remote() if session is not None else -1
+                    except Exception:  # noqa: BLE001
+                        fd = -1
+                    attached = self.engine.add_layer(
+                        clone, screen_fd=fd, screen_size=size)
+                    if not attached and isinstance(fd, int) and fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                else:
+                    needs_mixer = False
+                    if (clone.kind in ("video", "phone", "guest")
+                            and getattr(self.engine, "audio_mixer", None) is None):
+                        if clone.kind in ("phone", "guest"):
+                            needs_mixer = True
+                        else:
+                            from .. import sources as _sources
+
+                            needs_mixer = _sources.video_has_audio(clone.source)
+                    attached = False if needs_mixer else self.engine.add_layer(clone)
+                if not attached:
+                    needs_rebuild = True
+                    break
+            if needs_rebuild:
+                self.restart_engine()
         self._status(f"Duplicated {len(copies)} layer(s)")
 
     def remove_layer(self) -> None:
@@ -1291,15 +1327,24 @@ class LayersMixin:
         self.preview.set_edit_mode(mode)
         self.move_button.setChecked(mode == "move")
         self.crop_button.setChecked(mode == "crop")
+        for attr, checked in (
+                ("tool_select_btn", mode == "move"),
+                ("tool_crop_btn", mode == "crop")):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.blockSignals(True)
+                btn.setChecked(checked)
+                btn.blockSignals(False)
         if mode in ("move", "crop"):
             draw_bar = getattr(self, "draw_bar", None)
             if draw_bar is not None and draw_bar.isVisible():
                 draw_bar.hide()
-            draw_button = getattr(self, "draw_button", None)
-            if draw_button is not None and draw_button.isChecked():
-                draw_button.blockSignals(True)
-                draw_button.setChecked(False)
-                draw_button.blockSignals(False)
+            for attr in ("draw_button", "rail_draw_btn"):
+                draw_button = getattr(self, attr, None)
+                if draw_button is not None and draw_button.isChecked():
+                    draw_button.blockSignals(True)
+                    draw_button.setChecked(False)
+                    draw_button.blockSignals(False)
         wanted = self.preview.selected_id if mode == "crop" else ""
         if wanted != self._crop_preview_layer_id:
             self._crop_preview_layer_id = wanted

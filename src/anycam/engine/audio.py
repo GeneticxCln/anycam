@@ -39,7 +39,7 @@ class AudioMixin:
         conv = make("audioconvert", f"{name}_conv")
         res = make("audioresample", f"{name}_resample")
         caps = caps_filter("audio/x-raw,format=F32LE,rate=48000,channels=2", f"{name}_caps")
-        vol = make("volume", f"{name}_volume", volume=10 ** (gain_db / 20.0))
+        vol = make("volume", f"{name}_volume", volume=max(0.0, min(10.0, 10 ** (gain_db / 20.0))))
         vol.set_property("mute", bool(muted))
         elements: list[Gst.Element] = [conv, res, caps, vol]
         delay = delay_element(delay_ms, f"{name}_delay")
@@ -107,13 +107,17 @@ class AudioMixin:
         # EOS push).  Measured with the GPU preview: 6 of 8 starts dead with
         # True, 0 of 8 with False.  A live mixer outputs at its deadline either
         # way, so a slow microphone does not stall it.
+        desktop = self._effective_desktop_device()
         # 150 ms mixer latency accommodates GStreamer SoundTouch ``pitch`` (~82 ms
         # internal buffering without GST_QUERY_LATENCY reporting) + ``webrtcdsp``
         # so live Voice Changer audio is never dropped as late by audiomixer.
+        # When cascaded (content_audio_mixer -> audio_mixer), put the 150 ms budget
+        # on content_audio_mixer and only 20 ms on master audio_mixer so total mixer
+        # latency stays ~170 ms instead of doubling to 300 ms!
         mixer = make(
             "audiomixer", "audio_mixer",
             ignore_inactive_pads=False,
-            latency=150 * Gst.MSECOND,
+            latency=(20 if desktop else 150) * Gst.MSECOND,
         )
         self._add(mixer)
         self.audio_mixer = mixer
@@ -121,7 +125,6 @@ class AudioMixin:
         self._pre_desktop_tee = None
         self._mic_raw_tee = None
 
-        desktop = self._effective_desktop_device()
         if bool(getattr(self.project.audio, "virtual_speaker", False)):
             bus = getattr(self, "vspeaker_bus", None)
             if bus is not None and bus.active:
@@ -166,6 +169,11 @@ class AudioMixin:
             mic_name = self.project.audio.mic_device or config.microphone()
         if mic_name:
             src = make("pulsesrc", "mic", device=mic_name)
+            try:
+                src.set_property("buffer-time", 40_000)
+                src.set_property("latency-time", 10_000)
+            except Exception:  # noqa: BLE001
+                pass
             conv, vol, _level = self._mixer_input(
                 "mic", self.project.audio.mic_gain_db,
                 self.project.audio.mic_muted, meter=True,
@@ -208,6 +216,11 @@ class AudioMixin:
         if desktop:
             # Desktop audio joins the master mixer only (downstream of pre_desktop_tee).
             src = make("pulsesrc", "desktop_audio", device=desktop)
+            try:
+                src.set_property("buffer-time", 40_000)
+                src.set_property("latency-time", 10_000)
+            except Exception:  # noqa: BLE001
+                pass
             conv, vol, _level = self._mixer_input(
                 "desktop", self.project.audio.desktop_gain_db,
                 self.project.audio.desktop_muted, meter=True,
@@ -241,6 +254,14 @@ class AudioMixin:
 
     def reconfigure_mic(self) -> bool:
         """Swap microphone DSP/EQ/dynamics live without rebuilding the canvas."""
+        reconfig_lock = getattr(self, "_mic_reconfig_lock", None)
+        if reconfig_lock is None:
+            reconfig_lock = threading.Lock()
+            self._mic_reconfig_lock = reconfig_lock
+        with reconfig_lock:
+            return self._reconfigure_mic_locked()
+
+    def _reconfigure_mic_locked(self) -> bool:
         if (self.pipeline is None or getattr(self, "_stopped", False)
                 or self.mic_source is None
                 or getattr(self, "_mic_conv", None) is None):
@@ -307,44 +328,54 @@ class AudioMixin:
 
         _ret, state, pending = self.pipeline.get_state(0)
         if state == Gst.State.PLAYING or pending == Gst.State.PLAYING:
-            done = threading.Event()
-            lock = threading.Lock()
-            ran = {"done": False}
+            # Never call set_state(NULL)/pipeline.remove() on the streaming thread
+            # inside a pad probe (GStreamer stream-lock deadlock). Hold the src pad
+            # blocked while this caller thread performs the state transitions safely.
+            blocked = threading.Event()
+            resume = threading.Event()
+            claimed = threading.Lock()
+            state_flag = {"blocked": False, "aborted": False}
 
             def on_block(_pad, _info):
-                with lock:
-                    if not ran["done"]:
-                        ran["done"] = True
-                        do_swap()
-                done.set()
+                with claimed:
+                    if state_flag["aborted"]:
+                        return Gst.PadProbeReturn.REMOVE
+                    state_flag["blocked"] = True
+                blocked.set()
+                resume.wait(2.5)
                 return Gst.PadProbeReturn.REMOVE
 
             probe = src_pad.add_probe(Gst.PadProbeType.BLOCK_DOWNSTREAM, on_block)
-            if not done.wait(0.5):
-                # The source never delivered a buffer to block on (a silent or
-                # stalled microphone).  Swapping unblocked here would race the
-                # pulsesrc streaming thread into an unlinked pad and post a
-                # fatal not-linked error, so pause the source for the swap.
-                with lock:
-                    if ran["done"]:
-                        probe = None
-                if probe:
+            if blocked.wait(0.35):
+                try:
+                    do_swap()
+                finally:
+                    resume.set()
+            else:
+                with claimed:
+                    already_blocked = state_flag["blocked"]
+                    if not already_blocked:
+                        state_flag["aborted"] = True
+                if already_blocked:
                     try:
-                        src_pad.remove_probe(probe)
+                        do_swap()
+                    finally:
+                        resume.set()
+                else:
+                    if probe:
+                        try:
+                            src_pad.remove_probe(probe)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    try:
+                        src.set_state(Gst.State.PAUSED)
                     except Exception:  # noqa: BLE001
                         pass
-                with lock:
-                    if not ran["done"]:
-                        ran["done"] = True
-                        try:
-                            src.set_state(Gst.State.PAUSED)
-                        except Exception:  # noqa: BLE001
-                            pass
-                        do_swap()
-                        try:
-                            src.sync_state_with_parent()
-                        except Exception:  # noqa: BLE001
-                            pass
+                    do_swap()
+                    try:
+                        src.sync_state_with_parent()
+                    except Exception:  # noqa: BLE001
+                        pass
         else:
             do_swap()
         return result["ok"]
@@ -443,11 +474,20 @@ class AudioMixin:
         src_pad = src.get_static_pad("src") if src is not None else None
         if src_pad is not None:
             self._audio_eos_pads = [p for p in self._audio_eos_pads if p is not src_pad]
+        # Stop upstream-to-downstream (interaudiosrc first, then mixer chain)
+        # so the source thread cannot push into an already-NULL downstream element.
+        conv = entry[1] if len(entry) > 1 else None
+        ordered: list[Gst.Element] = []
+        if src is not None:
+            ordered.append(src)
+        for el in getattr(conv, "_mixer_elements", ()):
+            if el not in ordered:
+                ordered.append(el)
         prefix = f"layeraudio_{layer_id}_"
-        members = [element for element in self.pipeline.children
-                   if element.get_name().startswith(prefix)]
-        # Stop elements BEFORE unlinking pads so no streaming thread pushes
-        # into an unlinked pad and posts a fatal not-linked error.
+        for element in self.pipeline.children:
+            if element.get_name().startswith(prefix) and element not in ordered:
+                ordered.append(element)
+        members = ordered
         for element in members:
             element.set_state(Gst.State.NULL)
         mixer_pads = []
@@ -528,6 +568,12 @@ class AudioMixin:
         shared = getattr(self, "_shared_music_player", None)
         if shared is not None:
             player = shared
+            if hasattr(player, "update_monitor_routing"):
+                player.update_monitor_routing(
+                    monitor_device=str(audio.monitor_device or ""),
+                    desktop_device=self._effective_desktop_device(),
+                    master_monitor_active=bool(audio.monitor_device),
+                )
             player.set_repeat(self._effective_media_repeat())
             player.set_shuffle(bool(audio.media_shuffle))
             player.set_gain_db(float(audio.media_gain_db))
@@ -674,7 +720,11 @@ class AudioMixin:
             player.track_changed = False
             self._sync_media_report()
             self._sync_now_playing_widgets()
-        self._sync_karaoke_widgets()
+            self._last_karaoke_sync = 0.0
+        now = time.monotonic()
+        if now - float(getattr(self, "_last_karaoke_sync", 0.0)) >= 0.25:
+            self._last_karaoke_sync = now
+            self._sync_karaoke_widgets()
         return changed
 
     # ---------------------------------------------- live zero-rebuild music API
@@ -1237,7 +1287,7 @@ class AudioMixin:
     def set_mic_gain(self, db: float) -> None:
         self.project.audio.mic_gain_db = db
         if self.mic_volume is not None:
-            self.mic_volume.set_property("volume", 10 ** (db / 20.0))
+            self.mic_volume.set_property("volume", max(0.0, min(10.0, 10 ** (db / 20.0))))
 
     def set_mic_muted(self, muted: bool) -> None:
         self.project.audio.mic_muted = muted
@@ -1247,7 +1297,7 @@ class AudioMixin:
     def set_desktop_gain(self, db: float) -> None:
         self.project.audio.desktop_gain_db = db
         if self.desktop_volume is not None:
-            self.desktop_volume.set_property("volume", 10 ** (db / 20.0))
+            self.desktop_volume.set_property("volume", max(0.0, min(10.0, 10 ** (db / 20.0))))
 
     def set_desktop_muted(self, muted: bool) -> None:
         self.project.audio.desktop_muted = muted

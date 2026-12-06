@@ -145,12 +145,12 @@ class StreamMixin:
         tee = self._audio_tee()
         if tee is not None:
             audio_queue = make("queue", "rtmp_audio_queue",
-                               max_size_buffers=2, max_size_time=100_000_000)
+                               max_size_buffers=12, max_size_time=300_000_000)
             audio_queue.set_property("leaky", 2)
             aac = caps_filter("audio/mpeg,mpegversion=4,stream-format=raw",
                               "rtmp_aac")
             audio_sink = make("appsink", "rtmp_audio_sink", emit_signals=True,
-                              max_buffers=2, drop=True, sync=False)
+                              max_buffers=12, drop=True, sync=False)
             audio_sink.set_property("async", False)
             audio_elements = [audio_queue, aac, audio_sink]
             self._on(audio_sink, "new-sample", self._on_rtmp_audio_sample)
@@ -181,6 +181,7 @@ class StreamMixin:
             self._cleanup_rtmp_canvas_branch(
                 video_elements, video_tee_pad, audio_elements, audio_tee_pad, tee)
             raise
+        publisher.feed.skipping = True
         self._adopt_primary(publisher)
         self._rtmp_state.url = url
         self._rtmp_state.state = "connecting"
@@ -396,7 +397,7 @@ class StreamMixin:
             if not srt:
                 audio_src.set_property("caps", Gst.Caps.from_string(
                     "audio/mpeg,mpegversion=4,stream-format=raw"))
-            audio_src.set_property("max-buffers", 2)
+            audio_src.set_property("max-buffers", 12)
             audio_src.set_property("block", False)
             self._set_leaky(audio_src)
             output.add(audio_src)
@@ -473,7 +474,7 @@ class StreamMixin:
         for state in extras:
             if state.publisher is not None:
                 self._apply_canvas_clock(state.publisher.pipeline, clock)
-                state.publisher.pipeline.set_state(Gst.State.PLAYING)
+                self._start_async(state.publisher)
 
     def _on_rtmp_video_sample(self, sink):
         sample = sink.emit("pull-sample")
@@ -485,11 +486,17 @@ class StreamMixin:
                       if state.publisher is not None and not state.failed_flag]
         feed, publisher = primary
         if feed is not None:
-            feed.push(without_encoder_offset(sample)
-                      if publisher is not None and publisher.srt else sample)
+            try:
+                feed.push(without_encoder_offset(sample)
+                          if publisher is not None and publisher.srt else sample)
+            except Exception:  # noqa: BLE001
+                pass
         for extra_pub in extras:
-            extra_pub.feed.push(
-                without_encoder_offset(sample) if extra_pub.srt else sample)
+            try:
+                extra_pub.feed.push(
+                    without_encoder_offset(sample) if extra_pub.srt else sample)
+            except Exception:  # noqa: BLE001
+                pass
         return Gst.FlowReturn.OK
 
     def _on_rtmp_audio_sample(self, sink):
@@ -542,11 +549,14 @@ class StreamMixin:
     def _pop_error(bus) -> str:
         message = ""
         while True:
-            msg = bus.pop_filtered(Gst.MessageType.ERROR)
+            msg = bus.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
             if msg is None:
                 break
-            err, debug = msg.parse_error()
-            message = f"{err.message} ({debug})"
+            if msg.type == Gst.MessageType.ERROR:
+                err, debug = msg.parse_error()
+                message = f"{err.message} ({debug})"
+            elif msg.type == Gst.MessageType.EOS and not message:
+                message = "remote ingest server closed the connection (EOS)"
         return message
 
     #: Reconnect delays double from RTMP_RETRY_FIRST_S up to RTMP_RETRY_MAX_S; a
@@ -579,6 +589,7 @@ class StreamMixin:
         force_keyframe(self._rtmp_encoder)
         state.restarts += 1
         state.state = "connecting"
+        publisher.feed.skipping = True
         self._adopt_primary(publisher)
         self._start_async(publisher)
 

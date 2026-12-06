@@ -628,7 +628,9 @@ function handleServerEvent(eventName, payload) {
     if (typeof payload.send_host_video === "boolean") hostControls.send_host_video = payload.send_host_video;
     if (typeof payload.send_host_audio === "boolean") hostControls.send_host_audio = payload.send_host_audio;
     applyHostControlBadges();
-    startWebRTC(false);
+    if (!callStarted) {
+      startWebRTC(false);
+    }
   } else if (eventName === "reconnect") {
     if (sessionActive) {
       setStatus("Reconnecting…", "warn");
@@ -723,10 +725,23 @@ async function startWebRTC(isRestart) {
       ui.hostVideoPlaceholder.hidden = true;
     }
     ui.hostVideo.play().then(() => {
-      ui.unmuteHostBtn.hidden = true;
+      ui.unmuteHostBtn.hidden = !ui.hostVideo.muted;
     }).catch(() => {
+      // Safari/iOS blocks unmuted autoplay: retry muted so host video plays immediately.
+      ui.hostVideo.muted = true;
       ui.unmuteHostBtn.hidden = false;
+      ui.hostVideo.play().catch(() => {});
     });
+  };
+
+  let offerSent = false;
+  const pendingLocalIce = [];
+  const sendLocalIce = (payload) => {
+    fetch("/api/guest/ice", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    }).catch(() => {});
   };
 
   peer.onicecandidate = (ev) => {
@@ -734,11 +749,11 @@ async function startWebRTC(isRestart) {
     const payload = ev.candidate
       ? { candidate: ev.candidate.candidate, sdpMLineIndex: ev.candidate.sdpMLineIndex ?? 0 }
       : { candidate: null };
-    fetch("/api/guest/ice", {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    }).catch(() => {});
+    if (!offerSent) {
+      pendingLocalIce.push(payload);
+    } else {
+      sendLocalIce(payload);
+    }
   };
 
   peer.oniceconnectionstatechange = () => {
@@ -783,6 +798,10 @@ async function startWebRTC(isRestart) {
       throw new Error(data.error || "Signaling rejected offer (" + resp.status + ")");
     }
     if (pc !== peer || !sessionActive) return;
+    offerSent = true;
+    for (const loc of pendingLocalIce.splice(0, pendingLocalIce.length)) {
+      sendLocalIce(loc);
+    }
     await peer.setRemoteDescription({ type: "answer", sdp: data.sdp });
     remoteDescSet = true;
     const queued = pendingRemoteIce.splice(0, pendingRemoteIce.length);

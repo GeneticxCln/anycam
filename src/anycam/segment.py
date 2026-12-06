@@ -151,14 +151,26 @@ def person_alpha(rgb: np.ndarray) -> np.ndarray | None:
     session, input_name = _session_with_input()
     if session is None or not input_name:
         return None
+    if rgb.ndim != 3 or rgb.shape[0] <= 0 or rgb.shape[1] <= 0 or rgb.shape[2] < 3:
+        return None
+    if rgb.shape[2] > 3:
+        rgb = rgb[:, :, :3]
     if rgb.shape[1] != INPUT_SIZE[0] or rgb.shape[0] != INPUT_SIZE[1]:
         rgb = np.asarray(Image.fromarray(rgb).resize(INPUT_SIZE, Image.BILINEAR))
     batch = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
     try:
         alpha = session.run(None, {input_name: batch})[0]
-    except Exception:  # noqa: BLE001 - a bad frame must not stop the stream
+        if alpha.ndim == 4:
+            matte = alpha[0, 0]
+        elif alpha.ndim == 3:
+            matte = alpha[0]
+        elif alpha.ndim == 2:
+            matte = alpha
+        else:
+            return None
+        return np.clip(np.nan_to_num(matte, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
+    except Exception:  # noqa: BLE001 - a bad frame/model must not stop the stream
         return None
-    return np.clip(alpha[0, 0], 0.0, 1.0)
 
 
 # ------------------------------------------------------------ per-user segmenters
@@ -192,9 +204,18 @@ class RVMSegmenter(Segmenter):
     def alpha(self, picture: Image.Image) -> np.ndarray | None:
         session = _rvm_session()
         if session is None:
+            self.sharpen = True
             return super().alpha(picture)
-        width = RVM_WIDTH
-        height = max(16, int(round(width * picture.height / max(1, picture.width) / 4)) * 4)
+        self.sharpen = False
+        pw, ph = max(1, picture.width), max(1, picture.height)
+        # Bound the LONGEST side to RVM_WIDTH (640) so 9:16 portrait runs at
+        # 360x640 instead of 640x1136 and narrow boxes can never OOM ONNX/shm.
+        if ph > pw:
+            height = RVM_WIDTH
+            width = max(16, int(round(height * pw / ph / 4)) * 4)
+        else:
+            width = RVM_WIDTH
+            height = max(16, int(round(width * ph / pw / 4)) * 4)
         rgb = picture.convert("RGB")
         if rgb.size != (width, height):
             rgb = rgb.resize((width, height), Image.BILINEAR)
@@ -209,11 +230,21 @@ class RVMSegmenter(Segmenter):
                 feeds[f"r{index}i"] = state
             try:
                 _fgr, pha, *recurrent = session.run(None, feeds)
-            except Exception:  # noqa: BLE001 - a bad frame must not stop the stream
+                if pha.ndim == 4:
+                    matte = pha[0, 0]
+                elif pha.ndim == 3:
+                    matte = pha[0]
+                elif pha.ndim == 2:
+                    matte = pha
+                else:
+                    self._recurrent = None
+                    return None
+                matte = np.clip(np.nan_to_num(matte, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
+            except Exception:  # noqa: BLE001 - a bad frame/model must not stop the stream
                 self._recurrent = None
                 return None
             self._recurrent = recurrent
-        return np.clip(pha[0, 0], 0.0, 1.0)
+        return matte
 
 
 def segmenter() -> Segmenter:

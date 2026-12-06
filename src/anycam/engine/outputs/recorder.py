@@ -205,7 +205,7 @@ class Recorder:
                         self.error = text
 
     # ------------------------------------------------------------------- push
-    def begin_epoch(self) -> None:
+    def begin_epoch(self, *, require_keyframe: bool = False) -> None:
         """A new canvas is about to feed this file (its timestamps restart).
 
         Video and audio must continue from the same point.  Shifting each
@@ -224,6 +224,13 @@ class Recorder:
             # streams entered the muxer at different points: it waited on video,
             # the leaky audio input dropped frames, and the file lost ~2 s of sound.
             self._epoch_base = max(ends) if ends else 0
+            if require_keyframe:
+                self._skipping = True
+
+    def require_keyframe(self) -> None:
+        """Drop leading delta frames until the next IDR arrives."""
+        with self._lock:
+            self._skipping = True
 
     def push_video(self, sample) -> None:
         self._push("video", sample, self._video_step)
@@ -233,16 +240,18 @@ class Recorder:
             self._push("audio", sample, self._audio_step)
 
     def _push(self, stream: str, sample, default_step: int) -> None:
-        self._push_count += 1
-        if self._push_count % 16 == 1:
-            self.poll_bus()
         buf = sample.get_buffer()
         if buf is None or buf.pts == Gst.CLOCK_TIME_NONE:
             return
         caps = sample.get_caps()
         request_kf = None
+        should_poll = False
+        pipeline = None
         with self._lock:
-            if self._pipeline is None or self.error or self._closing:
+            self._push_count += 1
+            should_poll = (self._push_count % 16 == 1)
+            pipeline = self._pipeline
+            if pipeline is None or self.error or self._closing:
                 return
             source = self._video_src if stream == "video" else self._audio_src
             if source is None:
@@ -297,12 +306,23 @@ class Recorder:
                 new = buf.copy()
                 new.pts = out_pts
                 if dts is not None:
-                    new.dts = min(out_pts, max(0, dts + self._offset[stream]))
+                    cand_dts = min(out_pts, max(0, dts + self._offset[stream]))
+                    last_dts_map = getattr(self, "_last_dts", None)
+                    if last_dts_map is None:
+                        last_dts_map = {"video": None, "audio": None}
+                        self._last_dts = last_dts_map
+                    prev_dts = last_dts_map[stream]
+                    if prev_dts is not None and cand_dts <= prev_dts:
+                        cand_dts = min(out_pts, prev_dts + 1)
+                    new.dts = cand_dts
+                    last_dts_map[stream] = cand_dts
                 else:
                     new.dts = Gst.CLOCK_TIME_NONE
                 new.duration = duration
                 self._last_in[stream] = pts
                 self._last_out[stream] = out_pts
+        if should_poll:
+            self.poll_bus()
         if request_kf is not None:
             try:
                 request_kf()
@@ -322,14 +342,15 @@ class Recorder:
             new_sample = Gst.Sample.new(new, caps, segment, None)
             result = source.emit("push-sample", new_sample)
             with self._lock:
-                if self._closing and result == Gst.FlowReturn.EOS:
-                    return      # lost the race with stop(): the file is complete
+                # If stop() already cleared or switched the pipeline, ignore late push errors.
+                if self._pipeline is not pipeline or self._closing:
+                    return
                 if result not in (Gst.FlowReturn.OK, Gst.FlowReturn.FLUSHING, None):
                     if not self.error:
                         self.error = f"{stream} push failed: {result}"
         except Exception as exc:  # noqa: BLE001
             with self._lock:
-                if not self.error:
+                if self._pipeline is pipeline and not self._closing and not self.error:
                     self.error = f"{stream} push failed: {exc}"
 
     def _admit_video(self, source, buf) -> tuple[bool, bool]:

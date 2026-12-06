@@ -154,7 +154,13 @@ class _Request:
             self.handled = True
             _raise_window(self.window)
             self.connection.disconnectFromServer()
-        elif b"\n" in text or len(self.buffer) > MAX_REQUEST:
+        elif len(self.buffer) > MAX_REQUEST and b"\n" not in text:
+            self.handled = True
+            reply = {"ok": False, "error": "request too large"}
+            self.connection.write(json.dumps(reply).encode() + b"\n")
+            self.connection.flush()
+            self.connection.disconnectFromServer()
+        elif b"\n" in text:
             self.handled = True
             reply = self.run(text.split(b"\n", 1)[0])
             self.connection.write(json.dumps(reply).encode() + b"\n")

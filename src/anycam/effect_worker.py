@@ -538,7 +538,7 @@ def _serve_inference(conn, device: str = "cpu", model: str = "mediapipe") -> Non
         return
     block = None
     block_name = ""
-    seg_instance = None
+    seg_instances: dict[str, object] = {}
     seg_gen = -1
     while True:
         try:
@@ -554,15 +554,17 @@ def _serve_inference(conn, device: str = "cpu", model: str = "mediapipe") -> Non
             if len(message) >= 3 and message[2] is not None:
                 if not segment.set_model(str(message[2])):
                     segment.reset()
-            seg_instance = None
+            seg_instances.clear()
             continue
         if kind == "faces" and len(message) >= 6:
             _k, shm_name, w, h, thresh, top_k = message[:6]
             try:
                 w, h = int(w), int(h)
-                if shm_name != block_name:
+                if shm_name != block_name or block is None:
                     if block is not None:
                         block.close()
+                        block = None
+                        block_name = ""
                     block = _attach_shm(str(shm_name))
                     block_name = str(shm_name)
                 size = w * h * 3
@@ -586,20 +588,30 @@ def _serve_inference(conn, device: str = "cpu", model: str = "mediapipe") -> Non
                     break
         elif kind == "segment" and len(message) >= 4:
             _k, shm_name, w, h = message[:4]
+            stream_key = str(message[4]) if len(message) >= 5 and message[4] else "default"
             try:
                 w, h = int(w), int(h)
-                if shm_name != block_name:
+                if shm_name != block_name or block is None:
                     if block is not None:
                         block.close()
+                        block = None
+                        block_name = ""
                     block = _attach_shm(str(shm_name))
                     block_name = str(shm_name)
                 size = w * h * 3
                 with memoryview(block.buf)[:size] as view:
                     rgb = Image.frombytes("RGB", (w, h), view)
                 cur_gen = segment.generation()
-                if seg_instance is None or seg_gen != cur_gen:
-                    seg_instance = segment.segmenter()
+                if seg_gen != cur_gen:
+                    seg_instances.clear()
                     seg_gen = cur_gen
+                seg_instance = seg_instances.get(stream_key)
+                if seg_instance is None:
+                    if len(seg_instances) >= 8:
+                        oldest = next(iter(seg_instances))
+                        seg_instances.pop(oldest, None)
+                    seg_instance = segment.segmenter()
+                    seg_instances[stream_key] = seg_instance
                 alpha = seg_instance.alpha(rgb)
                 if alpha is None:
                     _send_msg(conn, ["matte", 0, 0, False])
@@ -655,16 +667,37 @@ class InferenceWorker:
     """Out-of-process ONNX inference client for downscaled face & person masks."""
 
     TIMEOUT_S = 2.0
+    START_TIMEOUT_S = 15.0
+    RETRY_FIRST_S = 1.0
+    RETRY_MAX_S = 15.0
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._config_lock = threading.Lock()
+        self._pending_config: tuple[str | None, str | None] | None = None
         self._process = None
         self._conn = None
         self._shm: shared_memory.SharedMemory | None = None
         self._shm_size = 0
         self._shm_finalizer = None
         self._closed = False
+        self._retry_after = 0.0
+        self._retry_delay = self.RETRY_FIRST_S
         self.last_error = ""
+
+    def _record_failure(self, reason: str) -> None:
+        self.last_error = reason
+        self._retry_after = time.monotonic() + self._retry_delay
+        self._retry_delay = min(self.RETRY_MAX_S, self._retry_delay * 2.0)
+
+    def _flush_pending_config_locked(self) -> None:
+        with self._config_lock:
+            pending, self._pending_config = self._pending_config, None
+        if pending is not None and self._conn is not None:
+            try:
+                _send_msg(self._conn, ["config", pending[0], pending[1]])
+            except (OSError, ValueError):
+                pass
 
     def _ensure_started(self) -> bool:
         from . import inference, segment
@@ -672,7 +705,11 @@ class InferenceWorker:
         if self._closed:
             return False
         if self._conn is not None and self._process is not None and self._process.is_alive():
+            self._flush_pending_config_locked()
             return True
+        now = time.monotonic()
+        if now < self._retry_after:
+            return False
         self._drop()
         ctx = multiprocessing.get_context("spawn")
         parent, child = ctx.Pipe()
@@ -685,19 +722,33 @@ class InferenceWorker:
                 proc.start()
             finally:
                 child.close()
-            if not parent.poll(30.0):
-                self.last_error = "inference worker start timed out"
+            deadline = time.monotonic() + self.START_TIMEOUT_S
+            ready = False
+            while time.monotonic() < deadline:
+                if self._closed:
+                    RemoteProcessor._discard(proc, parent)
+                    return False
+                if parent.poll(0.1):
+                    ready = True
+                    break
+                if not proc.is_alive():
+                    break
+            if not ready:
+                self._record_failure("inference worker start timed out")
                 RemoteProcessor._discard(proc, parent)
                 return False
             msg = _recv_msg(parent)
             if msg[0] != "ready":
-                self.last_error = str(msg[1]) if len(msg) > 1 else "inference worker failed"
+                self._record_failure(str(msg[1]) if len(msg) > 1 else "inference worker failed")
                 RemoteProcessor._discard(proc, parent)
                 return False
             self._process, self._conn = proc, parent
+            self._retry_delay = self.RETRY_FIRST_S
+            self._retry_after = 0.0
+            self._flush_pending_config_locked()
             return True
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
+            self._record_failure(f"{type(exc).__name__}: {exc}")
             RemoteProcessor._discard(proc, parent)
             return False
 
@@ -761,7 +812,7 @@ class InferenceWorker:
                 for f in reply[1]
             ]
 
-    def segment_person(self, rgb_image: Image.Image):
+    def segment_person(self, rgb_image: Image.Image, *, stream_key: str = "default"):
         """Return ``(alpha_float32, sharpen)`` or ``(None, True)`` on failure."""
         import numpy as np
 
@@ -773,21 +824,19 @@ class InferenceWorker:
             if w <= 0 or h <= 0:
                 return None, True
             raw = rgb.tobytes()
-            # RVM outputs width=640 with aspect-matched height; reserve enough
-            # shared memory for tall portrait frames (e.g. 9:20 -> 640x1424).
-            est_out_h = max(360, int(round(640.0 * h / max(1, w) / 4.0) * 4) + 16)
-            shm = self._ensure_shm(max(len(raw), 640 * est_out_h * 3))
+            # RVM bounds its longest side to 640 so output matte is at most 640x640.
+            shm = self._ensure_shm(max(len(raw), 640 * 640 * 3))
             try:
                 with memoryview(shm.buf)[:len(raw)] as view:
                     view[:] = raw
-                _send_msg(self._conn, ["segment", shm.name, w, h])
+                _send_msg(self._conn, ["segment", shm.name, w, h, str(stream_key or "default")])
                 if not self._conn.poll(self.TIMEOUT_S):
-                    self.last_error = "inference worker timed out"
+                    self._record_failure("inference worker timed out")
                     self._drop()
                     return None, True
                 reply = _recv_msg(self._conn)
             except (EOFError, OSError, BrokenPipeError, ValueError) as exc:
-                self.last_error = str(exc)
+                self._record_failure(str(exc))
                 self._drop()
                 return None, True
             if reply[0] != "matte" or int(reply[1]) <= 0 or int(reply[2]) <= 0:
@@ -798,16 +847,18 @@ class InferenceWorker:
             return alpha, sharpen
 
     def set_runtime_settings(self, device: str | None = None, model: str | None = None) -> None:
-        with self._lock:
-            if self._conn is not None:
-                try:
-                    _send_msg(self._conn, ["config", device, model])
-                except (OSError, ValueError):
-                    pass
+        # Never block the Qt UI thread waiting on an active inference call or startup poll.
+        with self._config_lock:
+            self._pending_config = (device, model)
+        if self._lock.acquire(blocking=False):
+            try:
+                self._flush_pending_config_locked()
+            finally:
+                self._lock.release()
 
     def close(self) -> None:
+        self._closed = True
         with self._lock:
-            self._closed = True
             if self._conn is not None:
                 try:
                     _send_msg(self._conn, ["stop"])

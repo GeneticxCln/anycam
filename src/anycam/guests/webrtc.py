@@ -541,6 +541,26 @@ class GuestPeer:
             return False
         self._shared_appsrc = src
         self._return_video_valve = valve
+        # Forward browser RTCP PLI/FIR upstream GstForceKeyUnit events into the shared encoder
+        # (rate-limited to 250 ms) so packet loss or initial connect recovers immediately.
+        pay_src = pay.get_static_pad("src")
+        if pay_src is not None:
+            last_pli = [0.0]
+
+            def _on_pli(_pad, info):
+                ev = info.get_event()
+                if ev is not None and ev.type == Gst.EventType.CUSTOM_UPSTREAM:
+                    st = ev.get_structure()
+                    if st is not None and st.get_name() == "GstForceKeyUnit":
+                        now = time.monotonic()
+                        if now - last_pli[0] >= 0.25:
+                            last_pli[0] = now
+                            enc.request_keyframe()
+                return Gst.PadProbeReturn.OK
+
+            pid = pay_src.add_probe(Gst.PadProbeType.EVENT_UPSTREAM, _on_pli)
+            if pid:
+                self._probes.append((pay_src, pid))
         if enc.subscribe(self.guest_id, self._push_shared_vp8):
             self._shared_video_subscribed = True
             return True
@@ -589,18 +609,28 @@ class GuestPeer:
                     pass
         else:
             enc = Gst.ElementFactory.make("x264enc", f"ret_x264_{slot.index}")
+            h264_caps = Gst.ElementFactory.make("capsfilter", f"ret_h264caps_{slot.index}")
             pay = Gst.ElementFactory.make("rtph264pay", f"ret_h264pay_{slot.index}")
             if enc is not None:
                 enc.set_property("tune", "zerolatency")
                 enc.set_property("speed-preset", "ultrafast")
                 enc.set_property("bitrate", 1500)
                 enc.set_property("key-int-max", fps * 2)
+            if h264_caps is not None:
+                h264_caps.set_property(
+                    "caps",
+                    Gst.Caps.from_string("video/x-h264,profile=constrained-baseline"),
+                )
             if pay is not None:
                 pay.set_property("pt", slot.payload_type)
                 pay.set_property("config-interval", 1)
 
         rtp_caps = Gst.ElementFactory.make("capsfilter", f"ret_vrtpcaps_{slot.index}")
-        elements = [src, conv, scale, rate, raw_caps, valve, q, enc, pay, rtp_caps]
+        elements = (
+            [src, conv, scale, rate, raw_caps, valve, q, enc, pay, rtp_caps]
+            if slot.codec == "VP8"
+            else [src, conv, scale, rate, raw_caps, valve, q, enc, h264_caps, pay, rtp_caps]
+        )
         if any(el is None for el in elements):
             return False
 
@@ -991,6 +1021,8 @@ class GuestPeer:
         state = webrtc.get_property("connection-state")
         if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED:
             self.ice_state = "connected"
+            if self._shared_video_encoder is not None and self._shared_video_subscribed:
+                self._shared_video_encoder.request_keyframe()
             self._emit("connected", "")
         elif state == GstWebRTC.WebRTCPeerConnectionState.DISCONNECTED:
             self.ice_state = "disconnected"
@@ -1098,7 +1130,12 @@ class GuestPeer:
             self._probes.clear()
         if shared_enc is not None:
             try:
-                shared_enc.unsubscribe(self.guest_id)
+                shared_enc.unsubscribe(self.guest_id, callback=self._push_shared_vp8)
+            except TypeError:
+                try:
+                    shared_enc.unsubscribe(self.guest_id)
+                except Exception:  # noqa: BLE001
+                    pass
             except Exception:  # noqa: BLE001
                 pass
         for pad, pid in probes:

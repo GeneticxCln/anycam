@@ -795,9 +795,9 @@ class GuestService:
         try:
             from ..phone import firewall
 
-            report = firewall.inspect(self.port)
-            if getattr(report, "blocked", False):
-                return str(getattr(report, "summary", "") or f"Firewall may block TCP port {self.port}")
+            if firewall.blocks(self.port, host=self.host):
+                fw = firewall.backend() or "firewall"
+                return f"Local {fw} may block TCP port {self.port} — allow it or start a Free Public Tunnel"
         except Exception:  # noqa: BLE001
             pass
         return ""
@@ -997,7 +997,13 @@ class GuestService:
 
         dedicated_audio_ch = self._ensure_guest_return_audio_channel(session.guest_id)
         shared_venc = self._ensure_shared_video_encoder()
-        return GuestPeer(
+        peer_holder: list = []
+
+        def _on_ev(ev: str, detail: str) -> None:
+            owner = peer_holder[0] if peer_holder else None
+            self._on_peer_event(session.guest_id, ev, detail, peer=owner)
+
+        peer = GuestPeer(
             session.guest_id,
             return_video_channel=self.return_video_channel,
             return_audio_channel=dedicated_audio_ch,
@@ -1013,14 +1019,20 @@ class GuestService:
             shared_video_encoder=shared_venc,
             on_ice_candidate=lambda mline, cand: session.push_event(
                 "ice", {"sdpMLineIndex": mline, "candidate": cand}),
-            on_event=lambda ev, detail: self._on_peer_event(session.guest_id, ev, detail),
+            on_event=_on_ev,
             on_preview=lambda jpeg: self._on_peer_preview(session.guest_id, jpeg),
         )
+        peer_holder.append(peer)
+        return peer
 
     def _on_peer_preview(self, guest_id: str, jpeg: bytes) -> None:
         self.store.update_guest_media(guest_id, preview_jpeg=jpeg)
 
-    def _on_peer_event(self, guest_id: str, event: str, detail: str) -> None:
+    def _on_peer_event(self, guest_id: str, event: str, detail: str, *, peer=None) -> None:
+        if peer is not None:
+            with self._lock:
+                if self.peers.get(guest_id) is not peer:
+                    return
         if event == "connected":
             self._cancel_reconnect_timeout(guest_id)
             self.store.mark_state(guest_id, "live", ice_state="connected", error="")
@@ -1038,15 +1050,25 @@ class GuestService:
         else:
             self.emit(event, guest_id, detail)
 
-    def _drop_peer(self, guest_id: str) -> None:
+    def _drop_peer(self, guest_id: str, *, expected_peer=None) -> None:
         with self._lock:
-            peer = self.peers.pop(guest_id, None)
+            cur = self.peers.get(guest_id)
+            if expected_peer is not None and cur is not expected_peer:
+                peer = expected_peer
+                release_audio = False
+            else:
+                peer = self.peers.pop(guest_id, None)
+                release_audio = True
         if peer is not None:
             try:
                 peer.stop()
             except Exception:  # noqa: BLE001
                 pass
-        self._release_guest_return_audio_channel(guest_id)
+        if release_audio:
+            with self._lock:
+                still_empty = guest_id not in self.peers
+            if still_empty:
+                self._release_guest_return_audio_channel(guest_id)
 
     def _drop_peer_async(self, guest_id: str) -> None:
         with self._lock:
@@ -1056,7 +1078,10 @@ class GuestService:
                 try:
                     peer.stop()
                 finally:
-                    self._release_guest_return_audio_channel(guest_id)
+                    with self._lock:
+                        still_empty = guest_id not in self.peers
+                    if still_empty:
+                        self._release_guest_return_audio_channel(guest_id)
 
             threading.Thread(
                 target=_stop, name=f"anycam-guest-stop-{guest_id}", daemon=True
@@ -1075,14 +1100,20 @@ class GuestService:
             if self._stopped or session.state in TERMINAL_GUEST_STATES:
                 peer.stop()
                 raise RuntimeError("guest service stopped")
+            prev = self.peers.get(guest_id)
             self.peers[guest_id] = peer
+        if prev is not None and prev is not peer:
+            try:
+                prev.stop()
+            except Exception:  # noqa: BLE001
+                pass
         self.store.mark_state(
             guest_id, "reconnecting" if ice_restart else "connecting",
             ice_state="checking", error="")
         try:
             answer_sdp = peer.answer(offer_sdp)
         except Exception:
-            self._drop_peer(guest_id)
+            self._drop_peer(guest_id, expected_peer=peer)
             raise
         self.emit("connecting", guest_id, session.name)
         return answer_sdp

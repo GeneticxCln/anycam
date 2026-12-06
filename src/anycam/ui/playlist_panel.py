@@ -195,6 +195,7 @@ class PlaylistMixin:
         self.playlist_shuffle.blockSignals(False)
         self.playlist_pause.blockSignals(True)
         self.playlist_pause.setChecked(bool(state.paused))
+        self.playlist_pause.setText("Resume" if state.paused else "Pause")
         self.playlist_pause.blockSignals(False)
         state.durations = {key: value for key, value in state.durations.items() if key in valid}
         self.playlist_list.clear()

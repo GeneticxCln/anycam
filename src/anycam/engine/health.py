@@ -49,6 +49,8 @@ class HealthMixin:
             "rss_mib": round(rss, 1) if rss else None,
         }
         self.report.samples.append(rec)
+        if len(self.report.samples) > 3600:
+            del self.report.samples[:-3600]
         return rec
 
     def _update_health(self, now: float) -> None:

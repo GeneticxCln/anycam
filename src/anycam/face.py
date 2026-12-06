@@ -8,6 +8,7 @@ or spotlight. This keeps the heavy inference off the 60 fps compositor thread.
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -181,9 +182,9 @@ class FaceDetector:
         blob = np.transpose(padded, (2, 0, 1))[None, ...]
         try:
             outs = self._session.run(None, {self._input_name: blob})
-        except Exception:
+            faces = _decode(outs, self._output_names, iw, ih, pw, ph, score_threshold)
+        except Exception:  # noqa: BLE001 - corrupt/incompatible model must not crash stream
             return []
-        faces = _decode(outs, self._output_names, iw, ih, pw, ph, score_threshold)
         return _nms(faces, nms_threshold, top_k)
 
 
@@ -224,12 +225,15 @@ def _decode(outs: list[np.ndarray], names: list[str], width: int, height: int,
     """Decode YuNet's cls/obj/bbox heads into normalised face boxes."""
     results: list[Face] = []
     for index, stride in enumerate(_STRIDES):
-        cls = _output(outs, names, f"cls_{stride}", index).reshape(-1)
-        obj = _output(outs, names, f"obj_{stride}", index + len(_STRIDES)).reshape(-1)
-        bbox = _output(outs, names, f"bbox_{stride}", index + 2 * len(_STRIDES)).reshape(-1, 4)
-        kps = None
-        if f"kps_{stride}" in names:
-            kps = outs[names.index(f"kps_{stride}")].reshape(-1, 10)
+        try:
+            cls = _output(outs, names, f"cls_{stride}", index).reshape(-1)
+            obj = _output(outs, names, f"obj_{stride}", index + len(_STRIDES)).reshape(-1)
+            bbox = _output(outs, names, f"bbox_{stride}", index + 2 * len(_STRIDES)).reshape(-1, 4)
+            kps = None
+            if f"kps_{stride}" in names:
+                kps = outs[names.index(f"kps_{stride}")].reshape(-1, 10)
+        except (IndexError, ValueError, TypeError):
+            continue
         # The exported model emits probabilities already; OpenCV clamps them
         # and takes the geometric mean instead of adding a sigmoid here.
         cls = np.clip(cls, 0.0, 1.0)
@@ -244,8 +248,10 @@ def _decode(outs: list[np.ndarray], names: list[str], width: int, height: int,
             cell = bbox[i]
             cx = (col + float(cell[0])) * stride
             cy = (row + float(cell[1])) * stride
-            bw = float(np.exp(cell[2])) * stride
-            bh = float(np.exp(cell[3])) * stride
+            bw = float(np.exp(np.clip(float(cell[2]), -20.0, 20.0))) * stride
+            bh = float(np.exp(np.clip(float(cell[3]), -20.0, 20.0))) * stride
+            if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(bw) and math.isfinite(bh)):
+                continue
             x = (cx - bw / 2.0) / width
             y = (cy - bh / 2.0) / height
             w = bw / width
@@ -256,10 +262,12 @@ def _decode(outs: list[np.ndarray], names: list[str], width: int, height: int,
                 continue
             landmarks = None
             if kps is not None:
-                landmarks = tuple(
+                pts = tuple(
                     (((col + float(kps[i, 2 * j])) * stride) / width,
                      ((row + float(kps[i, 2 * j + 1])) * stride) / height)
                     for j in range(5))
+                if all(math.isfinite(px) and math.isfinite(py) for px, py in pts):
+                    landmarks = pts
             results.append(Face(x=x1, y=y1, w=x2 - x1, h=y2 - y1,
                                 score=float(scores[i]), landmarks=landmarks))
     return results

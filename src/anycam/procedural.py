@@ -930,6 +930,7 @@ def _run_procedural_loop(
     next_frame = started
     duration = int(Gst.SECOND / fps)
     last: bytes | None = None
+    last_arr_id: int = 0
     failures = 0
     while not stop_ev.is_set():
         next_frame += interval
@@ -942,7 +943,13 @@ def _run_procedural_loop(
             return
         if playing:
             try:
-                last = generator.frame(time.monotonic() - started).tobytes()
+                arr = generator.frame(time.monotonic() - started)
+                arr_id = id(arr)
+                # Static cached widgets/overlays return the same ndarray instance:
+                # reuse the serialized bytes instead of copying ~88 MB/s!
+                if arr_id != last_arr_id or last is None:
+                    last = arr.tobytes()
+                    last_arr_id = arr_id
             except Exception as exc:  # noqa: BLE001 - keep the picture alive
                 # An uncaught error used to end this thread: the stage or
                 # animation froze and nothing said why.  Log it and keep

@@ -102,7 +102,9 @@ jobs:
                          "anycam/assets/i18n/de.json" \
                          "anycam/frames.py" "anycam/masks.py" "anycam/particles.py" \
                          "anycam/phone/static/index.html" "anycam/phone/static/phone.js" \
-                         "anycam/phone/static/remote.html" "anycam/phone/static/remote.js"; do
+                         "anycam/phone/static/remote.html" "anycam/phone/static/remote.js" \
+                         "anycam/guests/static/guest.html" "anycam/guests/static/guest.js" \
+                         "anycam/guests/static/guest.css"; do
             tar -tzf "$tarball" | grep -q "$pattern" || { echo "::error::$pattern missing from the tarball"; exit 1; }
             unzip -l "$wheel" | grep -q "$pattern" || { echo "::error::$pattern missing from the wheel"; exit 1; }
           done
@@ -125,6 +127,9 @@ jobs:
           assert i18n.load("de").get("AI effects") == "KI-Effekte", "de translation lookup failed"
           for name in ("index.html", "phone.js", "remote.html", "remote.js"):
               assert phone_server._static(name), f"missing phone static asset {name}"
+          from anycam.guests import server as guests_server
+          for name in ("guest.html", "guest.js", "guest.css"):
+              assert (guests_server.STATIC_DIR / name).is_file(), f"missing guest static asset {name}"
           print("anycam", anycam.__version__, "-", about.release_line())
           PY
 

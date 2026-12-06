@@ -51,9 +51,11 @@ class ScreenMixin:
         dialog.setAutoClose(False)
         dialog.setAutoReset(False)
         dialog.show()
+        self._ui_blocked = getattr(self, "_ui_blocked", 0) + 1
         try:
             return portal.request_screen_cast(pump=app.processEvents, **options)
         finally:
+            self._ui_blocked = max(0, getattr(self, "_ui_blocked", 1) - 1)
             dialog.close()
             dialog.deleteLater()
 
@@ -132,7 +134,7 @@ class ScreenMixin:
             self._screen_sessions[layer.id] = session
         return True
 
-    def _screen_fds(self) -> dict[str, int]:
+    def _screen_fds(self, scene=None) -> dict[str, int]:
         """One owned portal remote per live screen layer for this build.
 
         ``pipewiresrc`` closes its fd when its pipeline stops, so the session's
@@ -140,10 +142,11 @@ class ScreenMixin:
         consumes it once and opens a fresh remote on the same portal session
         for each subsequent canvas.
         """
+        target_scene = self.scene if scene is None else scene
         fds: dict[str, int] = {}
         try:
             for layer_id, session in self._screen_sessions.items():
-                if self.scene.layer(layer_id) is None:
+                if target_scene.layer(layer_id) is None:
                     continue
                 fds[layer_id] = session.take_remote()
         except Exception:

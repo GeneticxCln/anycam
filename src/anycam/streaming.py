@@ -202,10 +202,10 @@ def detect_platform(url: str) -> str:
         return "tiktok"
     if "youtube" in host or "youtu.be" in host:
         return "youtube"
-    if "twitch.tv" in host or "live-video.net" in host and "fa723fc1b171" not in host:
-        return "twitch"
     if "kick.com" in host or "fa723fc1b171.global-contribute.live-video.net" in host:
         return "kick"
+    if "twitch.tv" in host or host == "ingest.global-contribute.live-video.net" or host.endswith(".contribute.live-video.net"):
+        return "twitch"
     if "facebook.com" in host or "fbcdn.net" in host:
         return "facebook"
     if "instagram.com" in host:
@@ -238,8 +238,11 @@ def split_target_url(url: str) -> tuple[str, str, str]:
         key = text[len(spec.default_server):].strip("/")
         return pid, spec.default_server if spec.editable_server else "", key
     if pid != "custom" and not is_srt(text):
-        # Split off the last path segment as the stream key, keeping scheme://host/app as server.
-        idx = text.rfind("/")
+        # Split off the last path segment (before any ?query) as the stream key,
+        # keeping scheme://host/app as server without breaking keys containing '/' in query params.
+        q_pos = text.find("?")
+        path_part = text[:q_pos] if q_pos >= 0 else text
+        idx = path_part.rfind("/")
         scheme_end = text.find("://")
         if idx > (scheme_end + 3 if scheme_end >= 0 else 0):
             base = text[:idx]

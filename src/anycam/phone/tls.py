@@ -120,7 +120,7 @@ def _create_with_openssl(cert: Path, key: Path, host: str) -> None:
             os.close(fd)
         base = [openssl, "req", "-x509", "-newkey", "ec",
                 "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-                "-days", "3650", "-subj", "/CN=AnyCam phone link",
+                "-days", "397", "-subj", "/CN=AnyCam phone link",
                 "-keyout", str(key_tmp), "-out", str(cert_tmp)]
         # Browsers ignore the common name; the address must be a subjectAltName.
         names = ["DNS:localhost"]
@@ -131,7 +131,11 @@ def _create_with_openssl(cert: Path, key: Path, host: str) -> None:
             except ValueError:
                 names.append(f"DNS:{host}")
         result = subprocess.run(
-            base + ["-addext", "subjectAltName=" + ",".join(names)],
+            base + [
+                "-addext", "subjectAltName=" + ",".join(names),
+                "-addext", "extendedKeyUsage=serverAuth",
+                "-addext", "keyUsage=digitalSignature",
+            ],
             capture_output=True, text=True, timeout=30, check=False, umask=0o077)
         if result.returncode != 0:
             # OpenSSL older than 1.1.1 has no -addext: the page still works once
@@ -162,7 +166,7 @@ def _create_with_cryptography(cert: Path, key: Path, host: str = "") -> bool:
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
-        from cryptography.x509.oid import NameOID
+        from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
     except ImportError:
         return False
     private = ec.generate_private_key(ec.SECP256R1())
@@ -180,8 +184,17 @@ def _create_with_cryptography(cert: Path, key: Path, host: str = "") -> bool:
         .public_key(private.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=3650))
+        .not_valid_after(now + datetime.timedelta(days=397))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True, content_commitment=False, key_encipherment=False,
+                data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                crl_sign=False, encipher_only=False, decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .add_extension(x509.SubjectAlternativeName(alternative), critical=False)
         .sign(private, hashes.SHA256())
     )

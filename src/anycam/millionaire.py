@@ -1043,12 +1043,13 @@ class MillionaireWidget:
             bw = max(10, int(col_w * 0.56))
             bx = cx + (col_w - bw) // 2
             bh = int(round(bar_max_h * (pct / 100.0) * anim))
-            draw.rectangle([bx, bar_area_top, bx + bw, bar_area_bot], fill=(30, 58, 138, 120))
+            draw.rectangle([bx, bar_area_top, bx + bw, bar_area_bot], fill=(30, 58, 138, 225))
             if bh > 0:
                 draw.rectangle([bx, bar_area_bot - bh, bx + bw, bar_area_bot], fill=(56, 189, 248, 245))
             ptxt = f"{pct}%"
             pb = draw.textbbox((0, 0), ptxt, font=lbl_font)
-            draw.text((cx + (col_w - (pb[2] - pb[0])) // 2, bar_area_bot - bh - (pb[3] - pb[1]) - 4),
+            py_lbl = max(y0 + int(ph * 0.22), bar_area_bot - bh - (pb[3] - pb[1]) - 4)
+            draw.text((cx + (col_w - (pb[2] - pb[0])) // 2, py_lbl),
                       ptxt, font=lbl_font, fill=(255, 255, 255, 255))
             lb = draw.textbbox((0, 0), LETTERS[idx], font=lbl_font)
             draw.text((cx + (col_w - (lb[2] - lb[0])) // 2, bar_area_bot + 6),

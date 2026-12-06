@@ -236,9 +236,15 @@ class SceneMixin:
                 and (getattr(current, "canvas_w", 0), getattr(current, "canvas_h", 0)) == (sw, sh)):
             return
         self._stop_studio_preview()
+        fds: dict[str, int] = {}
         try:
+            import os
+
             from ..engine.controller import AnyCamEngine
 
+            if hasattr(self, "_screen_fds"):
+                fds = self._screen_fds(staged)
+            sizes = self._screen_sizes() if hasattr(self, "_screen_sizes") else {}
             studio_eng = AnyCamEngine(
                 self.project,
                 scene=staged,
@@ -251,12 +257,20 @@ class SceneMixin:
                 fps=min(24, int(out.fps)),
                 preview_target=(sw, sh),
                 pool=getattr(self, "_source_pool", None),
+                screen_fds=fds,
+                screen_sizes=sizes,
                 skip_layers=set(getattr(self, "_lost_cameras", {}).keys()),
                 on_frame=self._on_studio_frame,
             )
+            fds = {}
             studio_eng.start()
             self._studio_engine = studio_eng
         except Exception as exc:  # noqa: BLE001 - secondary monitor never breaks program
+            for fd in fds.values():
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             self.log_event(f"studio preview: {exc}")
             self._studio_engine = None
 
@@ -375,6 +389,13 @@ class SceneMixin:
         combo.setCurrentIndex(index)
         combo.blockSignals(False)
 
+    def _sync_backdrop_status(self) -> None:
+        label = getattr(self, "backdrop_status", None)
+        if label is None or not hasattr(self, "_active_backdrops"):
+            return
+        backdrops = self._active_backdrops()
+        label.setText(backdrops[-1].name if backdrops else "No stage selected")
+
     def _scene_changed(self, _index: int) -> None:
         scene_id = self.scene_combo.currentData()
         if not scene_id or scene_id == self.project.active_scene:
@@ -390,6 +411,7 @@ class SceneMixin:
         self._clear_history()
         self._refresh_scene_list()
         self._refresh_layers()
+        self._sync_backdrop_status()
         self._load_playlist_state()
         self._mark_dirty()
         self._show_scene_live()
@@ -414,6 +436,7 @@ class SceneMixin:
         self._clear_history()
         self._refresh_scenes()
         self._refresh_layers()
+        self._sync_backdrop_status()
         self._load_playlist_state()
         self._mark_dirty()
         self._show_scene_live()
@@ -523,6 +546,7 @@ class SceneMixin:
         self._refresh_scenes()
         self._refresh_scene_list()
         self._refresh_layers()
+        self._sync_backdrop_status()
         self._load_playlist_state()
         self._mark_dirty()
         self._show_scene_live()

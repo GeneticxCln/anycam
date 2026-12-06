@@ -271,6 +271,7 @@ class VoicePanelMixin:
                 label = source.description or source.name
                 combo.addItem(label, source.name)
             current = self.project.audio.mic_device or config.microphone()
+            self._vc_default_mic = current
             idx = combo.findData(current)
             if idx >= 0:
                 combo.setCurrentIndex(idx)
@@ -343,7 +344,7 @@ class VoicePanelMixin:
                 )
 
             if hasattr(self, "vc_mic_combo"):
-                target_mic = self.project.audio.mic_device or config.microphone()
+                target_mic = self.project.audio.mic_device or getattr(self, "_vc_default_mic", "")
                 idx = self.vc_mic_combo.findData(target_mic)
                 if idx >= 0 and self.vc_mic_combo.currentIndex() != idx:
                     self.vc_mic_combo.setCurrentIndex(idx)
@@ -423,6 +424,8 @@ class VoicePanelMixin:
         if eng is not None and not getattr(eng, "_stopped", False):
             eng.update_voice_changer()
         self._sync_voice_changer_ui()
+        if hasattr(self, "_sync_karaoke_ui"):
+            self._sync_karaoke_ui()
         self._mark_dirty()
 
     def set_voice_monitor(self, enabled: bool) -> bool:

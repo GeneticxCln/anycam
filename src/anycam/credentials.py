@@ -198,10 +198,11 @@ def available() -> bool:
 REF = re.compile(r"\$\{secret:([A-Za-z0-9-]{8,64})\}")
 
 _USERINFO_PASSWORD = re.compile(r"(?P<pre>\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)(?P<value>[^/\s@]+)(?=@)")
-_QUERY_SECRET = re.compile(r"(?P<pre>[?&](?:passphrase|streamid|key)=)(?P<value>[^&#\s]+)", re.IGNORECASE)
+_QUERY_SECRET = re.compile(r"(?P<pre>[?&](?:passphrase|streamid|key|token|auth|sig|a)=)(?P<value>[^&#\s]+)", re.IGNORECASE)
 _STREAM_KEY = re.compile(r"(?P<pre>^rtmps?://[^/\s]+(?:/[^/\s?#]+)+/)(?P<value>[^/\s?#]+)(?=[?#]|$)", re.IGNORECASE)
 
 # secret value -> id, so saving the same secret again reuses its keyring entry.
+_known_ids_lock = threading.Lock()
 _known_ids: dict[str, str] = {}
 _warned_inline = False
 
@@ -233,7 +234,8 @@ def reveal(text: str) -> str:
         value = get_store().lookup(match.group(1))
         if value is None:
             return match.group(0)
-        _known_ids.setdefault(value, match.group(1))
+        with _known_ids_lock:
+            _known_ids.setdefault(value, match.group(1))
         return value
 
     return REF.sub(swap, text)
@@ -252,21 +254,26 @@ def protect(text: str, stream: bool = False, label: str = "AnyCam secret") -> st
     last = 0
     store = get_store()
     for start, end in _spans(text, stream):
+        if start < last:
+            continue
         value = text[start:end]
         if REF.fullmatch(value):
             continue
-        secret_id = _known_ids.get(value)
+        with _known_ids_lock:
+            secret_id = _known_ids.get(value)
         if secret_id is not None and store.lookup(secret_id) != value:
             secret_id = None  # the entry was deleted or changed behind our back
         if secret_id is None:
-            new_id = _known_ids.get(value) or str(uuid.uuid4())
+            with _known_ids_lock:
+                new_id = _known_ids.get(value) or str(uuid.uuid4())
             if not store.store(new_id, label, value):
                 if not _warned_inline:
                     _warned_inline = True
                     print("[credentials] no working keyring: stream keys and passwords stay in the "
                           f"project file ({store.error or 'not available'})", file=sys.stderr, flush=True)
-                continue
-            _known_ids[value] = secret_id = new_id
+                break  # Short-circuit instead of freezing 30s x N on a locked keyring.
+            with _known_ids_lock:
+                _known_ids[value] = secret_id = new_id
         pieces.append(text[last:start])
         pieces.append("${secret:" + secret_id + "}")
         last = end
@@ -281,7 +288,8 @@ def protect_value(value: str, label: str = "AnyCam secret") -> str:
     if not text or REF.fullmatch(text):
         return text
     store = get_store()
-    secret_id = _known_ids.get(text)
+    with _known_ids_lock:
+        secret_id = _known_ids.get(text)
     if secret_id is not None and store.lookup(secret_id) != text:
         secret_id = None
     if secret_id is None:
@@ -292,10 +300,12 @@ def protect_value(value: str, label: str = "AnyCam secret") -> str:
                 print("[credentials] no working keyring: stream keys and passwords stay in the "
                       f"project file ({store.error or 'not available'})", file=sys.stderr, flush=True)
             return text
-        _known_ids[text] = secret_id = new_id
+        with _known_ids_lock:
+            _known_ids[text] = secret_id = new_id
     return "${secret:" + secret_id + "}"
 
 
 def known_secrets() -> list[str]:
     """Every secret value this run has stored or revealed (for masking in the log)."""
-    return list(_known_ids)
+    with _known_ids_lock:
+        return list(_known_ids)

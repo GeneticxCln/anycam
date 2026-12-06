@@ -1147,8 +1147,19 @@ class LayerMixin:
                     self._sync_standby_label()
                 return False
             incoming.append(layer)
+            if animate:
+                # Hide incoming pads BEFORE refresh_layer_order() so they never flash
+                # full-screen for 1-5 frames before _begin_transition() sets step 0.0.
+                pad = self._layer_pads.get(layer.id)
+                if pad is not None:
+                    try:
+                        pad.set_property("alpha", 0.0)
+                    except Exception:  # noqa: BLE001
+                        pass
         self.refresh_layer_order()
         self._sync_standby_label()
+        if hasattr(self, "set_blur_regions"):
+            self.set_blur_regions(getattr(scene, "blur_regions", ()))
         if animate:
             self._begin_transition(kind, float(seconds), ghosts, incoming)
         return True

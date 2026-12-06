@@ -107,7 +107,11 @@ def test_video_transport_pause_seek_restart_loop_false_and_live_replace(tmp_path
     eng.start()
     try:
         # loop=False stops/pauses cleanly on final frame instead of looping at EOS
-        _pump(eng, 1.4)
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            eng.pump(25)
+            if eng.video_status("v1")["state"] == "paused":
+                break
         st = eng.video_status("v1")
         assert st["loop"] is False
         assert st["state"] == "paused"

@@ -746,6 +746,15 @@ class EffectsPanelMixin:
 
     def _apply_effects(self, layer: Layer) -> None:
         """Push effect values onto the running layer without rebuilding."""
+        if getattr(self, "_effects_bypassed", False):
+            # Explicit user edits supersede a temporary tray bypass so
+            # un-bypassing or quitting never overwrites newly adjusted effects.
+            self._effects_bypassed = False
+            saved = getattr(self, "_bypass_saved_effects", None)
+            if isinstance(saved, dict):
+                saved.clear()
+            if hasattr(self, "_update_tray_status"):
+                self._update_tray_status()
         if self.engine is None:
             return
         apply = getattr(self.engine, "set_layer_effects", None)

@@ -68,8 +68,9 @@ class _GuestCard(QFrame):
         col.setSpacing(6)
 
         header = QHBoxLayout()
-        name_lbl = QLabel(f"<b>{info['name']}</b>")
-        name_lbl.setTextFormat(Qt.TextFormat.RichText)
+        name_lbl = QLabel(str(info.get("name") or "Guest"))
+        name_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        name_lbl.setStyleSheet("font-weight: 700;")
         state_labels = {
             "waiting": ("Waiting for approval", "#f59e0b"),
             "accepted": ("Accepted — connecting…", "#38bdf8"),

@@ -310,10 +310,15 @@ async function reopenCamera() {
   try {
     if (!(await openCamera(myGen))) return;
     if (myGen !== gen || !wanted) return;
-    const sender = pc && pc.getSenders().find((s) => s.track && s.track.kind === "video");
-    if (sender && pc.connectionState === "connected") {
-      await sender.replaceTrack(stream.getVideoTracks()[0]);
-      if (myGen === gen && wanted) await limitBitrate(sender);
+    const videoSender = pc && pc.getSenders().find((s) => s.track && s.track.kind === "video");
+    if (videoSender && pc.connectionState === "connected") {
+      await videoSender.replaceTrack(stream.getVideoTracks()[0] || null);
+      const audioSender = pc.getSenders().find((s) => s.track && s.track.kind === "audio");
+      const audioTrack = stream.getAudioTracks()[0] || null;
+      if (audioSender && audioTrack) {
+        await audioSender.replaceTrack(audioTrack);
+      }
+      if (myGen === gen && wanted) await limitBitrate(videoSender);
     } else {
       await connect(myGen);
     }

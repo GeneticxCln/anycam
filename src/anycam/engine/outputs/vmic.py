@@ -23,10 +23,8 @@ device alive outside ``AnyCamEngine`` solves every failure mode of putting
 from __future__ import annotations
 
 import atexit
-import ctypes
 import queue
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -58,14 +56,44 @@ def sanitize_vmic_name(name: str) -> str:
     return safe.strip() or audio_helpers.VIRTUAL_MIC_NAME
 
 
-def _set_pdeathsig() -> None:
-    """Ask the Linux kernel to SIGTERM the helper if the AnyCam process dies."""
+_CHILD_PROCS_LOCK = threading.Lock()
+_CHILD_PROCS: set[subprocess.Popen] = set()
+
+
+def _track_proc(proc: subprocess.Popen) -> None:
+    with _CHILD_PROCS_LOCK:
+        _CHILD_PROCS.add(proc)
+
+
+def _terminate_proc(proc: subprocess.Popen | None, timeout: float = 1.0) -> None:
+    if proc is None:
+        return
+    with _CHILD_PROCS_LOCK:
+        _CHILD_PROCS.discard(proc)
     try:
-        libc = ctypes.CDLL("libc.so.6")
-        pr_set_pdeathsig = 1
-        libc.prctl(pr_set_pdeathsig, signal.SIGTERM)
-    except Exception:  # noqa: BLE001 - non-Linux or restricted libc
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=0.5)
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
         pass
+
+
+def _cleanup_all_child_procs() -> None:
+    with _CHILD_PROCS_LOCK:
+        procs = list(_CHILD_PROCS)
+        _CHILD_PROCS.clear()
+    for proc in procs:
+        _terminate_proc(proc, timeout=0.4)
+
+
+atexit.register(_cleanup_all_child_procs)
 
 
 def _quote_pw_val(text: str) -> str:
@@ -274,19 +302,15 @@ class VirtualMicOutput:
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                preexec_fn=_set_pdeathsig,
             )
+            _track_proc(proc)
         except OSError as exc:
             self.error = f"could not launch pw-loopback: {exc}"
             return False
 
         if not _wait_for_source_visible(self.source_name, proc, timeout_s=1.2):
             rc = proc.poll()
-            try:
-                proc.terminate()
-                proc.wait(timeout=0.5)
-            except Exception:  # noqa: BLE001
-                pass
+            _terminate_proc(proc, timeout=0.5)
             self.error = f"pw-loopback exited unexpectedly (code {rc})"
             return False
 
@@ -312,25 +336,18 @@ class VirtualMicOutput:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                preexec_fn=_set_pdeathsig,
             )
+            _track_proc(feed_proc)
         except OSError as exc:
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
-            except Exception:  # noqa: BLE001
-                pass
+            _terminate_proc(proc, timeout=1.0)
             self.error = f"could not launch pw-cat: {exc}"
             return False
 
         time.sleep(0.05)
         if feed_proc.poll() is not None:
             rc = feed_proc.poll()
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
-            except Exception:  # noqa: BLE001
-                pass
+            _terminate_proc(feed_proc, timeout=0.3)
+            _terminate_proc(proc, timeout=1.0)
             self.error = f"pw-cat exited immediately (code {rc})"
             return False
 
@@ -431,7 +448,8 @@ class VirtualMicOutput:
             return None
 
     def poll(self) -> bool:
-        """Check backend health; returns True while healthy."""
+        """Check backend health; returns True while healthy (never blocks UI thread)."""
+        stop_async = False
         with self._lock:
             if not self._active:
                 return False
@@ -440,15 +458,18 @@ class VirtualMicOutput:
                     rc = self._proc.poll()
                     if rc is not None:
                         self.error = f"virtual microphone helper exited (code {rc})"
-                        self.stop()
-                        return False
-                if self._feed_proc is not None:
+                        self._active = False
+                        stop_async = True
+                if not stop_async and self._feed_proc is not None:
                     rc = self._feed_proc.poll()
                     if rc is not None:
                         self.error = f"virtual microphone feeder exited (code {rc})"
-                        self.stop()
-                        return False
-            return True
+                        self._active = False
+                        stop_async = True
+        if stop_async:
+            threading.Thread(target=self.stop, name="anycam-vmic-stop", daemon=True).start()
+            return False
+        return True
 
     def stop(self) -> None:
         """Tear down the virtual microphone node cleanly."""

@@ -793,6 +793,12 @@ class VcamOutput:
             out_buffer = None
             reset_pts = False
             if source_buffer is not None:
+                expected = self.width * self.height * 4
+                actual = source_buffer.get_size()
+                if expected > 0 and actual != expected:
+                    # Reject mismatched frame dimensions/strides before push-buffer
+                    # can corrupt downstream videoconvert/glupload.
+                    return
                 previous = self._last_canvas_pts
                 if (previous is not None
                         and source_buffer.pts != Gst.CLOCK_TIME_NONE
@@ -818,12 +824,16 @@ class VcamOutput:
             result = appsrc.emit(method, payload)
         except Exception as exc:  # noqa: BLE001
             with self._lock:
-                self._push_failed(f"virtual camera push failed: {exc}")
+                if self._appsrc is appsrc:
+                    self._push_failed(f"virtual camera push failed: {exc}")
             return
         if result == Gst.FlowReturn.FLUSHING:
             # The pipeline is shutting down or restarting; not a fault.
             return
         if result != Gst.FlowReturn.OK:
+            with self._lock:
+                if self._appsrc is not appsrc:
+                    return
             # The appsrc caps are fixed at start; a canvas that negotiated a
             # different size is rejected here.  Silently ignoring this left
             # the idle card frozen on screen while the preview looked fine.
@@ -831,6 +841,8 @@ class VcamOutput:
             message = ("virtual camera rejected the canvas frame ("
                        f"{result.value_nick})")
             with self._lock:
+                if self._appsrc is not appsrc:
+                    return
                 if message != self.error:
                     print(
                         f"[vcam] {message}; frame="
@@ -840,6 +852,8 @@ class VcamOutput:
                 self._push_failed(message)
             return
         with self._lock:
+            if self._appsrc is not appsrc:
+                return
             if self._error_from_push:
                 # A good frame after a failed push: the output works again.
                 print("[vcam] canvas frames accepted again", file=sys.stderr,
@@ -882,9 +896,12 @@ class VcamOutput:
             if pipeline is None:
                 return {"device": self.device, "ok": False,
                         "error": self.error or "virtual camera is not running"}
-        self._stop_idle_feed()
-        with self._lock:
             appsrc = self._appsrc
+            # Clear _pipeline/_appsrc early so in-flight push_sample/_idle_loop calls
+            # exit immediately and never race against set_state(NULL).
+            self._pipeline = None
+            self._appsrc = None
+        self._stop_idle_feed()
         try:
             if appsrc is not None:
                 appsrc.emit("end-of-stream")

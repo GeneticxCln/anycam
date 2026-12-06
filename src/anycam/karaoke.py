@@ -298,6 +298,8 @@ def load_lyrics_file(path: str | Path, *, duration_s: float = 180.0) -> LyricTra
     resolved = Path(path).expanduser()
     if not resolved.is_file():
         raise FileNotFoundError(f"lyrics file not found: {resolved}")
+    if resolved.stat().st_size > 2 * 1024 * 1024:
+        raise ValueError(f"lyrics file too large (>2 MiB): {resolved.name}")
     try:
         raw = resolved.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
@@ -479,16 +481,21 @@ class KaraokeWidget:
     ) -> None:
         """Push live MusicPlayer position & Karaoke settings with zero canvas rebuild."""
         with self._lock:
-            self._anchor_pos = max(0.0, float(pos_s))
+            p = float(pos_s)
+            d = float(dur_s)
+            v = float(vocal_cut)
+            tp = float(tempo)
+            off = float(offset_s)
+            self._anchor_pos = max(0.0, p) if math.isfinite(p) else 0.0
             self._anchor_time = time.monotonic()
-            self._dur_s = max(0.0, float(dur_s))
+            self._dur_s = max(0.0, d) if math.isfinite(d) else 0.0
             self._track_title = (title or "").strip()
             self._track_artist = (artist or "").strip()
             self._playing = bool(playing)
             self._key_st = int(key_semitones)
-            self._vocal_cut = max(0.0, min(1.0, float(vocal_cut)))
-            self._tempo = max(0.75, min(1.25, float(tempo)))
-            self._offset_s = max(-5.0, min(5.0, float(offset_s)))
+            self._vocal_cut = max(0.0, min(1.0, v)) if math.isfinite(v) else 0.0
+            self._tempo = max(0.75, min(1.25, tp)) if math.isfinite(tp) else 1.0
+            self._offset_s = max(-5.0, min(5.0, off)) if math.isfinite(off) else 0.0
             th = (theme or "neon").strip().lower()
             self._theme = th if th in KARAOKE_THEMES else "neon"
             was_demo = self._demo_mode
@@ -691,7 +698,7 @@ class KaraokeWidget:
             bar_x1 = w - pad - 14
             bar_h = max(3, h // 48)
             frac = max(0.0, min(1.0, pos / dur))
-            draw.rounded_rectangle([bar_x0, bar_y, bar_x1, bar_y + bar_h], radius=2, fill=(255, 255, 255, 40))
+            draw.rounded_rectangle([bar_x0, bar_y, bar_x1, bar_y + bar_h], radius=2, fill=(76, 84, 108, 215))
             fill_x = bar_x0 + int(round((bar_x1 - bar_x0) * frac))
             if fill_x > bar_x0:
                 draw.rounded_rectangle([bar_x0, bar_y, fill_x, bar_y + bar_h], radius=2, fill=theme["sung"])

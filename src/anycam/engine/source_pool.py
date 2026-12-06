@@ -458,39 +458,48 @@ class SourcePool:
             old.teardown()
         if result is not None:
             return result
-        to_teardown2: list[Entry] = []
-        with self._lock:
-            spec = self._resolve(spec, claim=True, teardown_out=to_teardown2)
-            entry = self._entries.get(spec)
-            if entry is not None and entry.error and entry.refs == 0:
-                to_teardown2.append(entry)
-                del self._entries[spec]
-                entry = None
-            if entry is None:
-                entry = self._build(spec)
-                self._entries[spec] = entry
-                if self._started:
-                    res = entry.pipeline.set_state(Gst.State.PLAYING)
-                    if res == Gst.StateChangeReturn.FAILURE and not entry.error:
-                        bus = entry.pipeline.get_bus()
-                        msg = (bus.pop_filtered(Gst.MessageType.ERROR)
-                               if bus is not None else None)
-                        if msg is not None:
-                            err, debug = msg.parse_error()
-                            secrets = ((entry.spec.source,)
-                                       if entry.spec.kind == "network" else ())
-                            entry.error = config.redact_text(
-                                f"{err.message} ({debug})", *secrets)
-                            print(f"[capture-error] {entry.channel} {entry.error}",
-                                  file=sys.stderr, flush=True)
-                        else:
-                            entry.error = f"could not start {spec.kind} capture"
-            entry.idle_since = 0.0
-            entry.retained = False
-            entry.refs += 1
-        for old in to_teardown2:
-            old.teardown()
-        return entry
+        # Re-check under lock; if a conflicting entry needs teardown (e.g. V4L2
+        # camera mode change), tear it down BEFORE building/starting the new one
+        # so the V4L2 device does not fail with EBUSY.
+        while True:
+            to_teardown2: list[Entry] = []
+            with self._lock:
+                spec = self._resolve(spec, claim=True, teardown_out=to_teardown2)
+                entry = self._entries.get(spec)
+                if entry is not None and entry.error and entry.refs == 0:
+                    to_teardown2.append(entry)
+                    del self._entries[spec]
+                    entry = None
+                if to_teardown2:
+                    pass  # Release lock, tear down conflicting devices, then retry.
+                else:
+                    if entry is None:
+                        entry = self._build(spec)
+                        self._entries[spec] = entry
+                        if self._started:
+                            with entry.lock:
+                                if not entry.closed:
+                                    res = entry.pipeline.set_state(Gst.State.PLAYING)
+                                    if res == Gst.StateChangeReturn.FAILURE and not entry.error:
+                                        bus = entry.pipeline.get_bus()
+                                        msg = (bus.pop_filtered(Gst.MessageType.ERROR)
+                                               if bus is not None else None)
+                                        if msg is not None:
+                                            err, debug = msg.parse_error()
+                                            secrets = ((entry.spec.source,)
+                                                       if entry.spec.kind == "network" else ())
+                                            entry.error = config.redact_text(
+                                                f"{err.message} ({debug})", *secrets)
+                                            print(f"[capture-error] {entry.channel} {entry.error}",
+                                                  file=sys.stderr, flush=True)
+                                        else:
+                                            entry.error = f"could not start {spec.kind} capture"
+                    entry.idle_since = 0.0
+                    entry.retained = False
+                    entry.refs += 1
+                    return entry
+            for old in to_teardown2:
+                old.teardown()
 
     def pin(self, spec: CaptureSpec) -> None:
         """Keep a capture alive when its last visible layer is removed.
@@ -638,7 +647,12 @@ class SourcePool:
             self._started = True
             entries = list(self._entries.values())
         for entry in entries:
-            entry.pipeline.set_state(Gst.State.PLAYING)
+            with entry.lock:
+                if entry.closed:
+                    continue
+                res = entry.pipeline.set_state(Gst.State.PLAYING)
+                if res == Gst.StateChangeReturn.FAILURE and not entry.error:
+                    entry.error = f"could not start {entry.spec.kind} capture"
 
     def stop(self) -> None:
         with self._lock:
@@ -693,22 +707,25 @@ class SourcePool:
                           file=sys.stderr, flush=True)
                     self._schedule_restart(entry)
                 elif entry.spec.kind == "video" and not entry.error:
-                    if entry.loop:
-                        # File video loops seamlessly by seeking the capture
-                        # pipeline itself, so the canvas never flashes black.
-                        if entry.pipeline.seek_simple(
-                            Gst.Format.TIME,
-                            Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
-                            0,
-                        ):
-                            entry.loops += 1
-                            entry.finished = False
+                    with entry.lock:
+                        if entry.closed:
+                            continue
+                        if entry.loop:
+                            # File video loops seamlessly by seeking the capture
+                            # pipeline itself, so the canvas never flashes black.
+                            if entry.pipeline.seek_simple(
+                                Gst.Format.TIME,
+                                Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                                0,
+                            ):
+                                entry.loops += 1
+                                entry.finished = False
+                            else:
+                                entry.error = "video loop could not seek to the start"
                         else:
-                            entry.error = "video loop could not seek to the start"
-                    else:
-                        entry.finished = True
-                        entry.paused = True
-                        entry.pipeline.set_state(Gst.State.PAUSED)
+                            entry.finished = True
+                            entry.paused = True
+                            entry.pipeline.set_state(Gst.State.PAUSED)
                 elif entry.spec.kind == "network":
                     # A dropped stream ends the pipeline; the canvas would
                     # sit on the last frame for ever.

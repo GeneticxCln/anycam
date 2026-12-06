@@ -1240,7 +1240,10 @@ def is_mjpeg_stream(url: str, timeout: float = 3.0) -> bool:
     from urllib.parse import unquote, urlsplit, urlunsplit
     import urllib.request
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
     if parts.scheme not in ("http", "https"):
         return False
     cache_key = hashlib.sha256(url.encode("utf-8")).hexdigest()
@@ -1933,7 +1936,7 @@ def web_chain(url: str, width: int, height: int, fps: int, layer=None) -> Source
 
     chain.cleanup.append(cleanup)
     chain.effects["web_generator"] = gen
-    chain.add(src, make("videoconvert"))
+    chain.add(src, make("videoconvert"), make("videorate"))
     if layer is not None:
         _add_effects(chain, layer)
     _finish_chain(chain, width, height, fps, layer=layer, pin_rate=True)

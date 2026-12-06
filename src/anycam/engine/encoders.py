@@ -411,10 +411,13 @@ class EncodedFeed:
     keyframe) and asks the encoder for one.
     """
 
+    KEYFRAME_COOLDOWN_S = 2.0
+
     def __init__(self, appsrc, request_keyframe=None) -> None:
         self.appsrc = appsrc
         self.request_keyframe = request_keyframe
         self.skipping = False
+        self._last_kf_at = 0.0
 
     def push(self, sample) -> None:
         buf = sample.get_buffer()
@@ -430,7 +433,10 @@ class EncodedFeed:
             level, limit = 0, 0
         if limit and level >= limit:
             self.skipping = True
-            if self.request_keyframe is not None:
+            now = time.monotonic()
+            if (self.request_keyframe is not None
+                    and (now - self._last_kf_at) >= self.KEYFRAME_COOLDOWN_S):
+                self._last_kf_at = now
                 try:
                     self.request_keyframe()
                 except Exception:  # noqa: BLE001 - best effort

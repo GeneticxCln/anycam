@@ -1993,20 +1993,38 @@ class SoundboardPlayer:
             with self._lock:
                 muted = self._muted
                 appsrc = self._appsrc
+                pipe = self._pipeline
                 preroll = self._preroll_remaining
                 if preroll > 0:
                     self._preroll_remaining = preroll - 1
 
+            # Drain GStreamer bus errors/warnings so async sink errors don't silently
+            # stall the soundboard or accumulate messages on the bus.
+            if pipe is not None:
+                bus = pipe.get_bus()
+                if bus is not None:
+                    while True:
+                        msg = bus.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.WARNING)
+                        if msg is None:
+                            break
+                        if msg.type == Gst.MessageType.ERROR:
+                            err, _dbg = msg.parse_error()
+                            self.last_error = str(err.message)
+                            with self._lock:
+                                self._teardown_pipeline_locked()
+                            appsrc = None
+                            break
+
             if preroll > 0:
                 raw = zero_raw
                 idle_blocks = 0
+            elif self.mixer.active_count == 0:
+                # Zero-allocation silence reuse during the idle tail!
+                idle_blocks += 1
+                raw = zero_raw
             else:
-                had_voices = self.mixer.active_count > 0
                 block = self.mixer.render_block(BLOCK_FRAMES, master_gain=1.0, muted=muted)
-                if had_voices or self.mixer.active_count > 0:
-                    idle_blocks = 0
-                else:
-                    idle_blocks += 1
+                idle_blocks = 0
                 raw = block.tobytes()
 
             if appsrc is not None:
@@ -2058,12 +2076,25 @@ class SoundboardPlayer:
             self.last_error = ""
             return True
 
+        inflight = getattr(self, "_decoding_files", None)
+        if inflight is None:
+            inflight = set()
+            self._decoding_files = inflight
+        key_str = str(resolved)
+        with self._lock:
+            if key_str in inflight:
+                return True
+            inflight.add(key_str)
+
         def _decode_and_fire() -> None:
             try:
                 pcm = self.cache.get_or_decode(resolved)
             except Exception as exc:  # noqa: BLE001
                 self.last_error = str(exc)
                 return
+            finally:
+                with self._lock:
+                    inflight.discard(key_str)
             if self._stop_event.is_set():
                 return
             self.mixer.trigger(pcm, gain=volume)

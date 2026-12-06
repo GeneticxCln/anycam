@@ -19,6 +19,7 @@ from functools import lru_cache
 import math
 from pathlib import Path
 import random
+import sys
 import threading
 import time
 import weakref
@@ -423,11 +424,11 @@ class CalloutBadgeReaction:
             outline=(r, g, b, 245),
             width=max(2, int(round(font_px * 0.085))),
         )
-        # Subtle top glass highlight
+        # Subtle top glass highlight (pre-blended over dark pill so RGBA doesn't punch an alpha hole)
         draw.rounded_rectangle(
             [glow_pad + 3, glow_pad + 3, glow_pad + card_w - 3, glow_pad + card_h // 2],
             radius=max(4, radius - 3),
-            fill=(255, 255, 255, 22),
+            fill=(36, 42, 54, 232),
         )
 
         cursor_x = glow_pad + pad_x
@@ -977,6 +978,17 @@ class ReactionOverlaySource:
             idle_since = self._idle_since
             return idle_since is not None and (time.monotonic() - idle_since) >= 0.5
 
+    def claim_detach(self) -> bool:
+        """Atomically verify idle cooldown and mark stopping so a concurrent trigger cannot be lost."""
+        with self._state_lock:
+            if self.controller.is_active:
+                return False
+            idle_since = self._idle_since
+            if idle_since is None or (time.monotonic() - idle_since) < 0.5:
+                return False
+            self._stop.set()
+            return True
+
     def attach_compositor_pad(self, pad) -> None:
         with self._state_lock:
             self._pad_ref = weakref.ref(pad) if pad is not None else None
@@ -1050,8 +1062,14 @@ class ReactionOverlaySource:
                 self._idle_since = None
             self._set_pad_alpha(1.0)
             next_frame = time.monotonic() + step
-            rgba, still_active = self.controller.render_frame()
-            self._push_bytes(rgba.tobytes(), dur_ns)
+            try:
+                rgba, still_active = self.controller.render_frame()
+                self._push_bytes(rgba.tobytes(), dur_ns)
+            except Exception as exc:  # noqa: BLE001 - never let reaction thread die
+                print(f"[reaction-overlay] render error: {exc!r}", file=sys.stderr, flush=True)
+                self._push_bytes(self._empty_bytes, idle_dur_ns)
+                self._stop.wait(idle_step)
+                continue
             if not still_active:
                 with self._state_lock:
                     if not self.controller.is_active:

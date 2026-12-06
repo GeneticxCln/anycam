@@ -475,12 +475,23 @@ class SharedReturnVideoEncoder:
         self.request_keyframe()
         return True
 
-    def unsubscribe(self, guest_id: str) -> None:
+    def unsubscribe(self, guest_id: str, callback: Callable[[bytes, int], None] | None = None) -> None:
         with self._lock:
+            if callback is not None and self._subscribers.get(guest_id) is not callback:
+                return
             self._subscribers.pop(guest_id, None)
-            empty = not self._subscribers
-        if empty:
-            self.stop()
+            if not self._subscribers:
+                self._stop_locked()
+
+    def _stop_locked(self) -> None:
+        pipe, self._pipeline = self._pipeline, None
+        self._src = None
+        self._enc = None
+        if pipe is not None:
+            try:
+                pipe.set_state(Gst.State.NULL)
+            except Exception:  # noqa: BLE001
+                pass
 
     def set_channel(self, channel: str) -> None:
         with self._lock:

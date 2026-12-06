@@ -445,7 +445,7 @@ class AnyCamWindow(CtlMixin, PersonalityPanelMixin, GeneralPanelMixin, EffectsPa
                          "Distort", "Retro TV", "Touch-up", "Packs", "Frames", "Shapes",
                          *FRAME_GROUPS, "Animations", "Emoji rain")
 
-    _CAPTURE_KINDS = ("camera", "screen", "video", "network", "phone", "guest", "test")
+    _CAPTURE_KINDS = ("camera", "screen", "video", "network", "phone", "guest", "game", "ndi", "test")
 
     def _append_log_line(self, _line: str) -> None:
         """GUI-thread sink for log_event(); overridden by windows with a log view."""

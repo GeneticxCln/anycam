@@ -27,9 +27,13 @@ MAX_SIDE = 960          # particles are drawn at most this wide; the chain scale
 
 def internal_size(width: int, height: int) -> tuple[int, int]:
     width, height = max(8, int(width)), max(8, int(height))
-    if width <= MAX_SIDE:
-        return width, height
-    return MAX_SIDE, max(8, round(MAX_SIDE * height / width))
+    longest = max(width, height)
+    if longest <= MAX_SIDE:
+        return (width // 2) * 2 or 8, (height // 2) * 2 or 8
+    scale = MAX_SIDE / float(longest)
+    w = max(8, (int(round(width * scale)) // 2) * 2)
+    h = max(8, (int(round(height * scale)) // 2) * 2)
+    return w, h
 
 
 # --- sprites ------------------------------------------------------------------

@@ -302,7 +302,9 @@ class OutputPanelMixin:
         """Hot-update active multistream targets when a platform toggle flips during a live broadcast."""
         if not getattr(self, "live", False) or self.engine is None:
             return
-        urls = self.project.output.active_stream_urls()
+        urls = (self._resolved_stream_urls()
+                if hasattr(self, "_resolved_stream_urls")
+                else self.project.output.active_stream_urls())
         if not urls:
             # All platforms were toggled off while live -> stop streaming cleanly.
             self.toggle_live()
@@ -493,7 +495,7 @@ class OutputPanelMixin:
         self.rtmp_edit = QLineEdit(self.project.output.rtmp_url)
         self.rtmp_edit.setPlaceholderText("rtmp://host/live/stream-key")
         self.rtmp_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.rtmp_edit.textChanged.connect(lambda *_: self._mark_dirty())
+        self.rtmp_edit.textChanged.connect(self._rtmp_edit_changed)
         self.rtmp_show_button = QPushButton("Show")
         self.rtmp_show_button.setCheckable(True)
         self.rtmp_show_button.setToolTip("Show or hide the stream address and key")
@@ -649,6 +651,11 @@ class OutputPanelMixin:
         except OSError as exc:
             self.record_free_label.setText(f"Recordings folder unavailable ({exc})")
 
+    def _rtmp_edit_changed(self, *_args) -> None:
+        self._mark_dirty()
+        if hasattr(self, "_sync_live_buttons"):
+            self._sync_live_buttons()
+
     def _stream_preset_changed(self, *_args) -> None:
         preset = str(self.stream_preset.currentData() or "custom")
         if preset == "custom":
@@ -715,7 +722,7 @@ class OutputPanelMixin:
             self._sync_live_buttons()
         self._mark_dirty()
         if self.live and self.engine is not None:
-            self.restart_engine()
+            self._reapply_live_targets_if_streaming()
         return ""
 
     def _add_extra_destination(self) -> None:
@@ -732,7 +739,7 @@ class OutputPanelMixin:
             self._sync_live_buttons()
         self._mark_dirty()
         if self.live and self.engine is not None:
-            self.restart_engine()
+            self._reapply_live_targets_if_streaming()
 
     def update_stream_status(self) -> None:
         self._ensure_platform_registry()

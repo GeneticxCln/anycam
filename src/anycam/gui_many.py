@@ -1120,8 +1120,19 @@ class ManyCamWindow(AnyCamWindow):
         if dialog is None:
             dialog = self._settings = self._build_settings()
         if not dialog.isVisible():
-            dialog.move(self.x() + self.width() - dialog.width() - 24,
-                        self.y() + 64)
+            target_x = self.x() + self.width() - dialog.width() - 24
+            target_y = self.y() + 64
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                max_x = max(avail.x() + 16, avail.x() + avail.width() - dialog.width() - 16)
+                max_y = max(avail.y() + 16, avail.y() + avail.height() - dialog.height() - 16)
+                target_x = max(avail.x() + 16, min(target_x, max_x))
+                target_y = max(avail.y() + 16, min(target_y, max_y))
+            else:
+                target_x = max(16, target_x)
+                target_y = max(16, target_y)
+            dialog.move(target_x, target_y)
         if 0 <= tab < self.settings_tabs.count():
             self.settings_tabs.setCurrentIndex(tab)
         dialog.show()
@@ -1390,6 +1401,9 @@ class ManyCamWindow(AnyCamWindow):
         self._diag_timer.start()
 
     def _diag_poll(self) -> None:
+        if getattr(self, "_closing", False) or getattr(self, "_torn_down", False):
+            self._diag_timer.stop()
+            return
         if self._diag_thread is not None and self._diag_thread.is_alive():
             return
         self._diag_timer.stop()
@@ -1490,6 +1504,9 @@ class ManyCamWindow(AnyCamWindow):
         index = self.scene_combo.findData(scene_id)
         if index >= 0 and index != self.scene_combo.currentIndex():
             self.scene_combo.setCurrentIndex(index)
+        else:
+            # Clicking the already-active checkable card unchecks it; restore checked state.
+            self._refresh_scene_cards()
 
     # ---------------------------------------------------------------- layers
     def _refresh_layers(self) -> None:
@@ -1695,6 +1712,8 @@ class ManyCamWindow(AnyCamWindow):
             combo.blockSignals(False)
         self.project.audio.desktop_device = device
         self.project.audio.desktop_muted = False
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
         self._mark_dirty()
         if self.engine is not None:
             self.restart_engine()

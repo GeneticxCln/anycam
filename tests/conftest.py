@@ -152,6 +152,16 @@ def memory_keyring():
 
 
 @pytest.fixture(autouse=True)
+def reset_i18n_catalog():
+    """Keep active UI translation state isolated between tests."""
+    from anycam import i18n
+
+    i18n._ACTIVE_CATALOG.clear()
+    yield
+    i18n._ACTIVE_CATALOG.clear()
+
+
+@pytest.fixture(autouse=True)
 def forget_encoder_probe():
     """Each test starts with no probe answer in memory."""
     try:

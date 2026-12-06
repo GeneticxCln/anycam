@@ -529,8 +529,9 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
     def pump(self, timeout_ms: int = 50) -> list[Gst.Message]:
         if self.bus is None:
             return []
-        self.poll_transition()
-        if not self._stopping and not self._stopped:
+        stopping = bool(self._stopping or self._stopped)
+        if not stopping:
+            self.poll_transition()
             self.service_media()
             self.service_reactions()
         messages: list[Gst.Message] = []
@@ -564,40 +565,41 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
                     self._note_level(msg, struct)
             if time.monotonic() >= deadline:
                 break
-        self._poll_vcam_bus()
-        if self.vcam_output is not None:
-            self.vcam_output.poll()
-            if self.vcam_output.error:
-                self.report.vcam_error = self.vcam_output.error
-                self.report.vcam_active = False
-                self._vcam_error_from_output = True
-            elif self._vcam_error_from_output:
-                # The output cleared its own (push) error; stop reporting it.
-                self._vcam_error_from_output = False
-                self.report.vcam_error = ""
-                self.report.vcam_active = self._vcam_valve is not None
-        if self.vmic_output is not None and not self.vmic_output.poll() and self.vmic_output.error:
-            self.report.virtual_mic_error = self.vmic_output.error
-            self.report.virtual_mic = ""
-        if self.vspeaker_bus is not None and not self.vspeaker_bus.poll() and self.vspeaker_bus.error:
-            self.report.virtual_speaker_error = self.vspeaker_bus.error
-            self.report.virtual_speaker = ""
-        self._poll_rtmp_bus()
-        self.pool.poll_errors()
-        errors = self.pool.errors()
-        # Swap any corrupt/unplayable video file to an explicit on-canvas error
-        # card live so it doesn't sit as a silent black pad.
-        for channel, message in list(errors.items()):
-            for lid in list(self.layers_for_channel(channel)):
-                layer = self._find_layer(lid)
-                if layer is not None and layer.kind == "video":
-                    self.mark_video_error_card(lid, message)
-        # Clear stale errors too: a dropped capture is no longer failing, and
-        # keeping its old message makes the GUI rebuild the canvas on every
-        # tick and lose a live screen share.
-        self.report.source_errors = [f"{channel}: {message}"
-                                     for channel, message in errors.items()]
-        self.deliver_frame()
+        if not stopping:
+            self._poll_vcam_bus()
+            if self.vcam_output is not None:
+                self.vcam_output.poll()
+                if self.vcam_output.error:
+                    self.report.vcam_error = self.vcam_output.error
+                    self.report.vcam_active = False
+                    self._vcam_error_from_output = True
+                elif self._vcam_error_from_output:
+                    # The output cleared its own (push) error; stop reporting it.
+                    self._vcam_error_from_output = False
+                    self.report.vcam_error = ""
+                    self.report.vcam_active = self._vcam_valve is not None
+            if self.vmic_output is not None and not self.vmic_output.poll() and self.vmic_output.error:
+                self.report.virtual_mic_error = self.vmic_output.error
+                self.report.virtual_mic = ""
+            if self.vspeaker_bus is not None and not self.vspeaker_bus.poll() and self.vspeaker_bus.error:
+                self.report.virtual_speaker_error = self.vspeaker_bus.error
+                self.report.virtual_speaker = ""
+            self._poll_rtmp_bus()
+            self.pool.poll_errors()
+            errors = self.pool.errors()
+            # Swap any corrupt/unplayable video file to an explicit on-canvas error
+            # card live so it doesn't sit as a silent black pad.
+            for channel, message in list(errors.items()):
+                for lid in list(self.layers_for_channel(channel)):
+                    layer = self._find_layer(lid)
+                    if layer is not None and layer.kind == "video":
+                        self.mark_video_error_card(lid, message)
+            # Clear stale errors too: a dropped capture is no longer failing, and
+            # keeping its old message makes the GUI rebuild the canvas on every
+            # tick and lose a live screen share.
+            self.report.source_errors = [f"{channel}: {message}"
+                                         for channel, message in errors.items()]
+            self.deliver_frame()
         return messages
 
     def stop(self) -> dict:
@@ -618,20 +620,22 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
         was_started = self._start_time > 0.0
         elapsed = (self.report.stopped - self._start_time) if was_started else 0.0
         stop_frames = self._frame_count
-        if was_started:
-            # Stop upstream sources first so no buffer arrives after EOS.
+        need_inline_eos = (self.recorder is None and bool(self.record_path))
+        if was_started and need_inline_eos:
+            # Only inline one-shot recordings (mp4mux inside this pipeline) need
+            # the graceful EOS flush; preview-only / persistent-Recorder rebuilds
+            # can skip the 120ms sleep + up-to-4s EOS wait completely.
             for chain in self.chains:
                 for element in chain.pause_elements:
                     element.set_state(Gst.State.PAUSED)
+            for pad in list(self._audio_eos_pads):
+                parent_el = pad.get_parent_element()
+                if parent_el is not None:
+                    try:
+                        parent_el.set_state(Gst.State.PAUSED)
+                    except Exception:  # noqa: BLE001
+                        pass
             time.sleep(0.12)
-            # End the output branch, not the individual source pads.  EOS pushed
-            # into an ``intervideosrc`` tail deadlocks against the compositor's
-            # streaming thread, and EOS never crosses the inter channel from the
-            # capture pipeline.  One event on the compositor's src pad reaches
-            # every branch and finalises mp4mux/flvmux.
-            # A closed valve drops events too, EOS included, so a detached recorder
-            # or vcam tap made the wait below run to its full timeout on every
-            # later rebuild.  Nothing consumes those taps any more; let EOS through.
             for valve in (self._recorder_valve, self._vcam_valve,
                           self._guest_return_video_valve, self._guest_return_audio_valve):
                 if valve is not None:
@@ -642,8 +646,6 @@ drives ``pump`` from a timer; the CLI drives it from a small loop."""
                     output_pad.push_event(Gst.Event.new_eos())
                 except Exception:
                     pass
-            # mp4mux/flvmux only finalise after every pad sees EOS.  Video alone is
-            # not enough once audio is mixed in, so end the audio inputs too.
             for pad in list(self._audio_eos_pads):
                 try:
                     pad.push_event(Gst.Event.new_eos())

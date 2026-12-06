@@ -659,6 +659,20 @@ class FilterSlot:
                 if timer is not None:
                     timer.cancel()
                 if closed_during:
+                    # Clean up `new` if close() raced after parent.add(new).
+                    try:
+                        new.set_state(Gst.State.NULL)
+                        for pad in (new.get_static_pad("sink"), new.get_static_pad("src")):
+                            if pad is None:
+                                continue
+                            peer = pad.get_peer()
+                            if peer is not None:
+                                (peer.unlink(pad) if pad.get_direction() == Gst.PadDirection.SINK
+                                 else pad.unlink(peer))
+                        if new.get_parent() is parent:
+                            parent.remove(new)
+                    except Exception:  # noqa: BLE001
+                        pass
                     if new_runner is not None:
                         new_runner.stop()
                     if old_runner is not None:
@@ -729,7 +743,23 @@ class FilterSlot:
         def on_block(_pad, _info):
             if once():
                 clear_probes()
-                relink(finish=True)
+                # Run set_state(NULL)/remove()/add()/sync_state_with_parent() off the
+                # streaming thread while holding this pad blocked to prevent GStreamer
+                # stream-lock ABBA deadlocks on ProcessorRunner/NativeAutoFrame bins.
+                swapped = threading.Event()
+
+                def _swap_off_thread() -> None:
+                    try:
+                        relink(finish=True)
+                    finally:
+                        swapped.set()
+
+                threading.Thread(
+                    target=_swap_off_thread,
+                    daemon=True,
+                    name="anycam-filter-swap",
+                ).start()
+                swapped.wait(3.0)
             return Gst.PadProbeReturn.REMOVE
 
         def arm(pad) -> None:
@@ -828,7 +858,8 @@ class FilterSlot:
                 parent.remove(new)
             if old.get_parent() is not parent:
                 parent.add(old)
-            old.sync_state_with_parent()
+            # Link BEFORE syncing state so a ProcessorRunner appsrc cannot emit
+            # into an unlinked src pad and post a fatal GST_FLOW_NOT_LINKED error.
             if upstream is not None and downstream is not None:
                 for pad, target in ((upstream, old.get_static_pad("sink")),
                                     (old.get_static_pad("src"), downstream)):
@@ -838,6 +869,7 @@ class FilterSlot:
                         pad.link(target)
                     else:
                         target.link(pad)
+            old.sync_state_with_parent()
         except Exception as exc:  # noqa: BLE001 - nothing more can be done here
             print(f"[filter] could not restore the previous filter: {exc!r}",
                   file=sys.stderr, flush=True)

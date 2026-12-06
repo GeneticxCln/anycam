@@ -12,6 +12,8 @@ class CtlMixin:
     def ctl_state(self) -> dict:
         return {"scenes": [{"id": scene.id, "name": scene.name} for scene in self.project.scenes],
                 "active": self.project.active_scene, "recording": bool(self.recording),
+                "live": bool(getattr(self, "live", False)),
+                "mic_enabled": bool(getattr(self, "audio_on", False)),
                 "muted": bool(self.project.audio.mic_muted),
                 "preview": self.engine is not None,
                 "vcam": bool(getattr(self, "vcam_on", False)),
@@ -35,7 +37,7 @@ class CtlMixin:
         return -1
 
     def ctl_action_names(self) -> list[str]:
-        return sorted(set(self._hotkey_actions()) | {"scene", "soundboard", "voice", "karaoke", "millionaire", "state", "list"})
+        return sorted(set(self._hotkey_actions()) | {"scene", "live", "soundboard", "voice", "karaoke", "millionaire", "state", "list"})
 
     def ctl_dispatch(self, request: dict) -> dict:
         """Run one request on the UI thread; never raises."""
@@ -56,6 +58,16 @@ class CtlMixin:
                 if index < 0:
                     return {"ok": False, "error": f"no scene \"{argument}\""}
                 self.switch_scene(index)
+            elif action == "live":
+                arg = argument.strip().lower()
+                if arg in ("", "toggle"):
+                    self.toggle_live()
+                elif arg in ("on", "start") and not self.live:
+                    self.toggle_live()
+                elif arg in ("off", "stop") and self.live:
+                    self.toggle_live()
+                elif arg not in ("on", "start", "off", "stop"):
+                    return {"ok": False, "error": f"unknown live command \"{argument}\""}
             elif action == "soundboard":
                 if argument.strip().lower() in ("stop", "clear", "off"):
                     self.stop_soundboard()

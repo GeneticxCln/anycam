@@ -826,7 +826,38 @@ class MusicPlayer:
 
     def set_master_monitor_active(self, active: bool) -> None:
         with self._lock:
-            self._master_monitor_active = bool(active)
+            want = bool(active)
+            changed = (want != self._master_monitor_active)
+            self._master_monitor_active = want
+            if not changed:
+                return
+            # Avoid double-monitoring slapback echo immediately when Master Monitor
+            # turns on while a track is playing: mute local pulsesink live in 0 ms!
+            if self._mon_volume is not None:
+                self._mon_volume.set_property("mute", bool(self._muted or want))
+            elif not want and self._local_monitor and self._state in ("playing", "paused") and self._pipeline is not None:
+                # Master Monitor just turned off and local monitor wasn't attached yet.
+                self.set_local_monitor(True, master_monitor_active=False)
+
+    def update_monitor_routing(
+        self,
+        *,
+        monitor_device: str | None = None,
+        desktop_device: str | None = None,
+        master_monitor_active: bool | None = None,
+    ) -> None:
+        """Keep shared MusicPlayer's feedback-loop guard synced across engine rebuilds."""
+        with self._lock:
+            if monitor_device is not None:
+                self._monitor_device = str(monitor_device).strip()
+            if desktop_device is not None:
+                self._desktop_device = str(desktop_device).strip()
+            if master_monitor_active is not None:
+                self._master_monitor_active = bool(master_monitor_active)
+            ok, err = self._can_monitor_locally()
+            self.monitor_error = err if self._local_monitor else ""
+            if self._mon_volume is not None:
+                self._mon_volume.set_property("mute", bool(self._muted or not ok))
 
     def set_local_monitor(self, enabled: bool, *, device: str | None = None,
                           desktop_device: str | None = None,

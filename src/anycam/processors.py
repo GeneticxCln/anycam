@@ -256,7 +256,10 @@ class PersonMask:
                 self._small, self._result_at = small, stamp
                 self._full = full if full.size == size else None
         if now - self._last >= self.interval or self._small is None:
-            background = (self._job is not None and segment.available()
+            from . import effect_worker
+
+            slim = effect_worker.slim_isolation_active()
+            background = (self._job is not None and (slim or segment.available())
                           and self._small is not None
                           and now - self._result_at <= self.STALE_S)
             if not background:
@@ -265,8 +268,9 @@ class PersonMask:
                 self._result_at = now
                 self._full = None
             elif not self._job.busy:
-                seg = self._seg()
-                sample = _reduced(image, seg.sample_longest)
+                seg = None if slim else self._seg()
+                longest = segment.RVM_WIDTH if seg is None else seg.sample_longest
+                sample = _reduced(image, longest)
                 previous = self._small
                 if self._job.submit(self._work, seg, sample, previous, size, now):
                     self._last = now
@@ -299,16 +303,17 @@ class PersonMask:
             return alpha
         return weight * alpha + (1.0 - weight) * previous
 
-    def _work(self, seg: segment.Segmenter, sample: Image.Image, previous, size, stamp):
+    def _work(self, seg: segment.Segmenter | None, sample: Image.Image, previous, size, stamp):
         from . import effect_worker
 
         alpha = None
-        sharpen = seg.sharpen
+        sharpen = True if seg is None else seg.sharpen
         if effect_worker.slim_isolation_active():
-            alpha, remote_sharpen = effect_worker.shared_inference_worker().segment_person(sample)
+            alpha, remote_sharpen = effect_worker.shared_inference_worker().segment_person(
+                sample, stream_key=f"mask-{id(self)}")
             if alpha is not None:
                 sharpen = remote_sharpen
-        if alpha is None:
+        if alpha is None and seg is not None:
             alpha = seg.alpha(sample)
         if alpha is None:
             raise RuntimeError("segmentation failed")
@@ -316,17 +321,23 @@ class PersonMask:
         return small, self._full_size(small, size), stamp
 
     def _refresh(self, image: Image.Image, now: float) -> None:
+        from . import effect_worker
+
         alpha = None
-        seg = None
-        if segment.available():
+        sharpen = True
+        if effect_worker.slim_isolation_active():
+            alpha, sharpen = effect_worker.shared_inference_worker().segment_person(
+                _reduced(image, segment.RVM_WIDTH), stream_key=f"mask-{id(self)}")
+        elif segment.available():
             seg = self._seg()
             alpha = seg.alpha(_reduced(image, seg.sample_longest))
+            sharpen = seg.sharpen
         if alpha is None:
             alpha = self._from_faces(image, now)
             same = self._small is not None and self._small.shape == alpha.shape
             self._small = 0.55 * alpha + 0.45 * self._small if same else alpha
         else:
-            self._small = self._smoothed(alpha, self._small, seg.sharpen)
+            self._small = self._smoothed(alpha, self._small, sharpen)
 
     def _from_faces(self, image: Image.Image, now: float) -> np.ndarray:
         faces = self.faces.update(image, now)
@@ -1552,7 +1563,7 @@ def build_processor_bin(name: str, amount: float, bin_name: str, width: int,
         # effects route downscaled inference through slim InferenceWorker (~1-2 ms)
         # when isolation is enabled instead of shipping full 1080p RGBA frames.
         full_isolated = kind == "pack" and effect_worker.wants_isolation(name)
-        if kind in NATIVE_FRAMING and not effect_worker.wants_isolation(name):
+        if kind in NATIVE_FRAMING and not full_isolated:
             return build_framing_bin(name, amount, bin_name, width, height, fps)
         processor = (effect_worker.RemoteProcessor(name, amount)
                      if full_isolated else make_processor(name, amount))

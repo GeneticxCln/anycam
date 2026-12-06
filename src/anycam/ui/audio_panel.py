@@ -32,6 +32,8 @@ class AudioPanelMixin:
 
         self.mic_combo = QComboBox()
         for source in config.list_audio_sources():
+            if source.is_monitor:
+                continue
             label = source.description or source.name
             self.mic_combo.addItem(label, source.name)
         current = self.project.audio.mic_device or config.microphone()
@@ -500,6 +502,8 @@ class AudioPanelMixin:
         self.mic_combo.blockSignals(True)
         self.mic_combo.clear()
         for source in config.list_audio_sources():
+            if source.is_monitor:
+                continue
             self.mic_combo.addItem(source.description or source.name, source.name)
         index = self.mic_combo.findData(current)
         if index >= 0:
@@ -514,6 +518,8 @@ class AudioPanelMixin:
         self.project.audio.desktop_device = device
         self.project.audio.desktop_muted = False
         self._mark_dirty()
+        if hasattr(self, "_sync_dock_audio_controls"):
+            self._sync_dock_audio_controls()
         if self.engine is not None:
             self.restart_engine()
         self._status("Desktop audio off" if not device
@@ -558,7 +564,7 @@ class AudioPanelMixin:
     def _mic_changed(self, _index: int) -> None:
         self.project.audio.mic_device = self.mic_combo.currentData() or ""
         self._mark_dirty()
-        if self.engine is not None:
+        if self.engine is not None and bool(getattr(self, "audio_on", False)):
             self.restart_engine()
         if hasattr(self, "_sync_voice_changer_ui"):
             self._sync_voice_changer_ui()

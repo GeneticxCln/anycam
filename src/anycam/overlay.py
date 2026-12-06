@@ -136,6 +136,7 @@ TEXT_STYLES: dict[str, str] = {
 }
 
 
+@functools.lru_cache(maxsize=1)
 def font_path() -> str:
     for path in _FONT_CANDIDATES:
         if Path(path).exists():
@@ -178,6 +179,7 @@ def available_fonts() -> list[tuple[str, str]]:
     return sorted(found.items(), key=lambda item: item[0].lower())
 
 
+@functools.lru_cache(maxsize=64)
 def resolve_font_path(family: str = "", *, bold: bool = True, italic: bool = False) -> str:
     """Find the closest installed font file for ``family``/``bold``/``italic``."""
     fam = (family or "").strip()
@@ -228,14 +230,19 @@ def parse_color(value: str, default: tuple[int, int, int, int] = (255, 255, 255,
     return default
 
 
-def _load_font(size: int, family: str = "", *, bold: bool = True, italic: bool = False) -> ImageFont.FreeTypeFont:
-    path = resolve_font_path(family, bold=bold, italic=italic)
+@functools.lru_cache(maxsize=128)
+def _load_font_by_path(path: str, size: int) -> ImageFont.FreeTypeFont:
     if path:
         try:
             return ImageFont.truetype(path, max(8, int(size)))
         except OSError:
             pass
     return ImageFont.load_default()
+
+
+def _load_font(size: int, family: str = "", *, bold: bool = True, italic: bool = False) -> ImageFont.FreeTypeFont:
+    path = resolve_font_path(family, bold=bold, italic=italic)
+    return _load_font_by_path(path, max(8, int(size)))
 
 
 def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> list[str]:

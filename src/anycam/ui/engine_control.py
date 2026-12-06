@@ -60,7 +60,8 @@ class EngineMixin:
                 pass
 
     def start_engine(self) -> None:
-        if self.engine is not None:
+        if (self.engine is not None or getattr(self, "_closing", False)
+                or getattr(self, "_torn_down", False)):
             return
         if hasattr(self, "_shutdown_standalone_sb_player"):
             self._shutdown_standalone_sb_player()
@@ -340,12 +341,15 @@ class EngineMixin:
         retain.start(int(RETAIN_GRACE_S * 1000) + 500)
 
     def restart_engine(self) -> None:
+        if getattr(self, "_closing", False) or getattr(self, "_torn_down", False):
+            return
         was_running = self.engine is not None
         if was_running:
             # Keep the last frame on screen and keep MusicPlayer playing seamlessly
             # while the replacement graph is built (no song change or restart!).
             self.stop_engine(clear_preview=False, rebuilding=True)
-            self.start_engine()
+            if not getattr(self, "_closing", False) and not getattr(self, "_torn_down", False):
+                self.start_engine()
 
     def toggle_engine(self) -> None:
         if self.engine is None:
@@ -362,7 +366,7 @@ class EngineMixin:
             "_canvas_apply_timer", "_model_download_timer",
             "_camera_mode_timer", "_preview_resize_timer", "_diag_timer",
             "_fix_timer", "_pool_sweep_timer", "_pool_retain_timer",
-            "_first_run_timer",
+            "_first_run_timer", "_guest_health_timer",
         ):
             timer = getattr(self, attr, None)
             if timer is not None:
@@ -743,8 +747,11 @@ class EngineMixin:
                 self._status(f"Stream interrupted, reconnecting: {rtmp_error[:120]}")
             else:
                 self.live = False
-                if hasattr(self, "live_button"):
+                if hasattr(self, "_sync_live_buttons"):
+                    self._sync_live_buttons()
+                elif hasattr(self, "live_button"):
                     self.live_button.setText("Go Live")
+                self.update_stream_status()
                 self._status(f"Stream stopped: {rtmp_error}")
 
     def _tick(self) -> None:
@@ -772,6 +779,17 @@ class EngineMixin:
         if self._overlay_panel is not None and self._overlay_panel.isVisible():
             self._overlay_panel.refresh()
         self.check_disk_guard()
+        rec_obj = getattr(self, "_recorder", None)
+        if self.recording and rec_obj is not None:
+            if hasattr(rec_obj, "poll_bus"):
+                rec_obj.poll_bus()
+            rec_err = str(getattr(rec_obj, "error", "") or "")
+            if rec_err:
+                self.log_event(f"recording error: {rec_err}")
+                if hasattr(self, "toggle_record"):
+                    self.toggle_record()
+                self._status(f"Recording stopped (write error): {rec_err}")
+                return
         self._advance_playlist(time.monotonic())
         if rec is not None:
             if self._recover_stalled_gpu_canvas(rec):

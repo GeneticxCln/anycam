@@ -216,7 +216,7 @@ def ufw_blocks(port: int, *, ufw_dir: Path = UFW_DIR,
     port_num = _validate_port(port)
     if shutil.which("ufw") is None and not (ufw_dir / "ufw.conf").exists():
         return False
-    if not re.search(r"^ENABLED=yes", _read(ufw_dir / "ufw.conf"), re.M):
+    if not re.search(r'^ENABLED="?yes"?', _read(ufw_dir / "ufw.conf"), re.M | re.I):
         return False
     defaults_text = _read(defaults)
     policy = re.search(r'^DEFAULT_INPUT_POLICY="?(\w+)', defaults_text, re.M)
@@ -412,10 +412,15 @@ def backend() -> str:
     """"firewalld", "ufw", "nftables" or "" (nothing AnyCam knows how to open)."""
     if firewalld_running():
         return "firewalld"
-    if shutil.which("ufw") is not None or (UFW_DIR / "ufw.conf").exists():
+    ufw_conf = UFW_DIR / "ufw.conf"
+    if (shutil.which("ufw") is not None or ufw_conf.exists()) and re.search(
+        r'^ENABLED="?yes"?', _read(ufw_conf), re.M | re.I
+    ):
         return "ufw"
     if _nftables_active():
         return "nftables"
+    if shutil.which("ufw") is not None or ufw_conf.exists():
+        return "ufw"
     return ""
 
 

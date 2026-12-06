@@ -16,6 +16,7 @@ Tone shaping (Underwater / Radio DJ / Pixie), and Alien LFO vibrato.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 import threading
 
@@ -353,6 +354,9 @@ class VoiceChangerProcessor:
 
     def update_from_config(self, cfg: VoiceChangerConfig) -> None:
         with self._lock:
+            old_radio = self.radio_amount
+            old_tone = self.tone
+            old_ring_on = (self.flanger_depth > 1e-4 or self.chorus_depth > 1e-4 or self.alien_lfo > 1e-4)
             self.robot_depth = max(0.0, min(1.0, float(cfg.robot_depth)))
             self.robot_hz = max(20.0, min(180.0, float(cfg.robot_hz)))
             self.chorus_depth = max(0.0, min(1.0, float(cfg.chorus_depth)))
@@ -362,6 +366,16 @@ class VoiceChangerProcessor:
             self.tone = max(-1.0, min(1.0, float(getattr(cfg, "tone", 0.0))))
             self.alien_lfo = max(0.0, min(1.0, float(cfg.alien_lfo)))
             self.mix = max(0.0, min(1.0, float(cfg.mix)))
+            # Flush stale filter tails/ring buffer when an inactive stage turns ON (prevents pops).
+            if old_radio <= 1e-4 and self.radio_amount > 1e-4:
+                self._bp_tail.fill(0.0)
+                self._radio_dry_tail.fill(0.0)
+            if abs(old_tone) <= 1e-4 and abs(self.tone) > 1e-4:
+                self._tone_lp_tail.fill(0.0)
+                self._tone_dry_tail.fill(0.0)
+            new_ring_on = (self.flanger_depth > 1e-4 or self.chorus_depth > 1e-4 or self.alien_lfo > 1e-4)
+            if not old_ring_on and new_ring_on:
+                self._ring.fill(0.0)
 
     def _read_ring_modulated(self, n: int, write_start: int,
                              delay_samples: np.ndarray) -> np.ndarray:
@@ -650,6 +664,7 @@ _AUDITION_LOCK = threading.Lock()
 _AUDITION_PIPELINE: Gst.Pipeline | None = None
 
 
+@lru_cache(maxsize=2)
 def synthesize_test_vocal(sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Synthesize a ~1.5 s human-formant 3-syllable vocal phrase for live Voice FX audition."""
     dur = 1.50
@@ -781,12 +796,22 @@ def audition_voice_preset(cfg: VoiceChangerConfig, device: str = "") -> bool:
 
     with _AUDITION_LOCK:
         global _AUDITION_PIPELINE
+        prev_pipe = _AUDITION_PIPELINE
         _AUDITION_PIPELINE = pipe
+    if prev_pipe is not None:
+        try:
+            prev_pipe.set_state(Gst.State.NULL)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _run() -> None:
         global _AUDITION_PIPELINE
         try:
-            if pipe.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+            with _AUDITION_LOCK:
+                if _AUDITION_PIPELINE is not pipe:
+                    return
+                started = pipe.set_state(Gst.State.PLAYING)
+            if started == Gst.StateChangeReturn.FAILURE:
                 return
             chunk_n = 960  # 20 ms @ 48 kHz
             pts = 0

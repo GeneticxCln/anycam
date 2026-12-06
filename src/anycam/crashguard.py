@@ -68,8 +68,16 @@ def previous_crash() -> Crash | None:
             data = {}
     except (OSError, ValueError):
         data = {}   # an unreadable marker still means the run did not finish
+    try:
+        started = float(data.get("started", 0) or 0)
+    except (TypeError, ValueError):
+        started = 0.0
+    try:
+        pid = int(data.get("pid", 0) or 0)
+    except (TypeError, ValueError):
+        pid = 0
     return Crash(stage=str(data.get("stage", "")), version=str(data.get("version", "")),
-                 started=float(data.get("started", 0) or 0), pid=int(data.get("pid", 0) or 0),
+                 started=started, pid=pid,
                  rebooted=bool(data.get("boot_id")) and data.get("boot_id") != boot_id())
 
 

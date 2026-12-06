@@ -203,10 +203,14 @@ class RecordTapMixin:
         # Begin the recorder epoch BEFORE exposing self.recorder so the unvalved
         # record_audio_sink streaming thread cannot push a pre-epoch audio sample.
         self.record_path = str(recorder.path)
+        reattaching = self._recorder_valve is not None
         if getattr(recorder, "begin_epoch", None) is not None and self.pipeline is not None:
-            recorder.begin_epoch()
+            try:
+                recorder.begin_epoch(require_keyframe=reattaching)
+            except TypeError:
+                recorder.begin_epoch()
         self.recorder = recorder
-        if self._recorder_valve is None:
+        if not reattaching:
             self._build_recorder_tap()
         else:
             if (getattr(recorder, "has_audio", False)
@@ -214,11 +218,10 @@ class RecordTapMixin:
                 tee = self._audio_tee()
                 if tee is not None:
                     self._attach_record_audio_tap(tee)
-            self._recorder_valve.set_property("drop", False)
-            # The encoder kept its state while the valve was shut, so its next
-            # frame is a delta frame that refers to pictures a new file does
-            # not contain.  Ask for a keyframe so the file starts decodable.
+            # Ask for a fresh IDR keyframe BEFORE opening the valve; Recorder drops
+            # any leading delta frames until the IDR arrives so the file starts cleanly.
             self._request_record_keyframe()
+            self._recorder_valve.set_property("drop", False)
         if self._recorder_valve is not None:
             return True
         self.recorder = None

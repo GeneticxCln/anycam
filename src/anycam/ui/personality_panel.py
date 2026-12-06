@@ -324,7 +324,7 @@ class PersonalityPanelMixin:
         """Select a personality by key, persist it, and apply it immediately."""
         chosen = theme.PERSONALITY_BY_KEY.get(
             key, theme.PERSONALITY_BY_KEY[theme.DEFAULT_PERSONALITY])
-        if not getattr(self, "headless", False) or getattr(self, "_persist", True):
+        if getattr(self, "_persist", True):
             try:
                 theme.save_personality(chosen.key)
             except OSError:

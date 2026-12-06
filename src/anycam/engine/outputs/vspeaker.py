@@ -23,11 +23,9 @@ the user's hardware speakers.
 from __future__ import annotations
 
 import atexit
-import ctypes
 import json
 import os
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -66,12 +64,44 @@ def sanitize_vspeaker_name(name: str) -> str:
     return safe.strip() or VIRTUAL_SPEAKER_NAME
 
 
-def _set_pdeathsig() -> None:
+_CHILD_PROCS_LOCK = threading.Lock()
+_CHILD_PROCS: set[subprocess.Popen] = set()
+
+
+def _track_proc(proc: subprocess.Popen) -> None:
+    with _CHILD_PROCS_LOCK:
+        _CHILD_PROCS.add(proc)
+
+
+def _terminate_proc(proc: subprocess.Popen | None, timeout: float = 1.0) -> None:
+    if proc is None:
+        return
+    with _CHILD_PROCS_LOCK:
+        _CHILD_PROCS.discard(proc)
     try:
-        libc = ctypes.CDLL("libc.so.6")
-        libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=0.5)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception:  # noqa: BLE001
         pass
+
+
+def _cleanup_all_child_procs() -> None:
+    with _CHILD_PROCS_LOCK:
+        procs = list(_CHILD_PROCS)
+        _CHILD_PROCS.clear()
+    for proc in procs:
+        _terminate_proc(proc, timeout=0.4)
+
+
+atexit.register(_cleanup_all_child_procs)
 
 
 def _quote_pw_val(text: str) -> str:
@@ -144,6 +174,11 @@ def list_playback_apps(virtual_sink_name: str = VIRTUAL_SPEAKER_NODE_NAME) -> li
         node_name = str(props.get("node.name", "") or "").lower()
         if node_name.startswith(("anycam-", "anycam_")):
             continue
+        if str(props.get("media.role", "") or "").lower() == "abstract":
+            continue
+        restore_id = str(props.get("module-stream-restore.id", "") or "").lower()
+        if "anycam" in restore_id or "loopback" in restore_id:
+            continue
         app_name = str(
             props.get("application.name")
             or props.get("application.process.binary")
@@ -151,6 +186,8 @@ def list_playback_apps(virtual_sink_name: str = VIRTUAL_SPEAKER_NODE_NAME) -> li
             or ""
         ).strip()
         media_name = str(props.get("media.name") or "").strip()
+        if "anycam virtual speaker" in media_name.lower() or "anycam microphone" in media_name.lower():
+            continue
         if not app_name and not media_name:
             continue
         sink_idx = int(item.get("sink", -1)) if isinstance(item.get("sink"), int) else -1
@@ -363,19 +400,15 @@ class VirtualSpeakerBus:
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                preexec_fn=_set_pdeathsig,
             )
+            _track_proc(proc)
         except OSError as exc:
             self.error = f"could not launch pw-loopback: {exc}"
             return False
 
         if not _wait_for_sink_visible(self.sink_name, proc, timeout_s=1.2):
             rc = proc.poll()
-            try:
-                proc.terminate()
-                proc.wait(timeout=0.5)
-            except Exception:  # noqa: BLE001
-                pass
+            _terminate_proc(proc, timeout=0.5)
             self.error = f"pw-loopback exited unexpectedly (code {rc})"
             return False
 

@@ -219,7 +219,13 @@ class CanvasMixin:
     def service_reactions(self) -> None:
         """Auto-detach the reaction overlay once all bursts finish."""
         source = getattr(self, "_reaction_overlay", None)
-        if source is not None and source.ready_to_detach:
+        if source is None:
+            return
+        claim = getattr(source, "claim_detach", None)
+        if callable(claim):
+            if claim():
+                self._detach_reaction_overlay()
+        elif source.ready_to_detach:
             self._detach_reaction_overlay()
 
     def trigger_reaction_pad(self, pad) -> bool:

@@ -1,6 +1,6 @@
 # Maintainer: AnyCam contributors
 pkgname=anycam
-pkgver=1.15.0
+pkgver=1.15.1
 pkgrel=1
 pkgdesc='Linux-native virtual camera studio'
 arch=('any')
@@ -19,7 +19,10 @@ optdepends=('v4l2loopback-dkms: virtual camera device for browsers and meeting a
             'poppler: PDF slides'
             'libreoffice-fresh: PPTX and ODP slide conversion'
             'yt-dlp: play video-site links'
-            'gst-plugin-pipewire: screen capture and the PipeWire camera')
+            'gst-plugin-pipewire: screen capture and the PipeWire camera'
+            'pipewire-pulse: virtual microphone, virtual speaker, and PipeWire audio routing'
+            'cloudflared: free public HTTPS tunnel for Remote Guests'
+            'libnotify: desktop notifications for motion alerts')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 checkdepends=('python-pytest')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")

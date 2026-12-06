@@ -510,20 +510,15 @@ class PhoneService:
         with self._watch_cond:
             if self._watch_seq == last_seq and self.watch_enabled and self.running:
                 self._watch_cond.wait(timeout=timeout)
-            return self._watch_jpeg, self._watch_seq
-
-    def push_watch_frame(self, raw: bytes, width: int, height: int, fmt: str = "RGBA",
-                         *, max_fps: float = 15.0, stride: int = 0) -> None:
-        """Encode and broadcast a preview frame to active LAN /watch viewers (zero cost when idle)."""
-        if not self.watch_enabled:
-            return
-        with self._watch_cond:
-            if self._watch_clients <= 0:
-                return
-            now = time.monotonic()
-            if max_fps > 0 and (now - self._watch_last_encode) < (1.0 / max_fps):
-                return
-            self._watch_last_encode = now
+            seq = self._watch_seq
+            if seq == last_seq:
+                return self._watch_jpeg, seq
+            if getattr(self, "_watch_jpeg_seq", 0) == seq and self._watch_jpeg:
+                return self._watch_jpeg, seq
+            pending = getattr(self, "_watch_pending_raw", None)
+        if pending is None:
+            return self._watch_jpeg, seq
+        raw, width, height, fmt, stride = pending
         try:
             from PIL import Image
 
@@ -538,9 +533,26 @@ class PhoneService:
             img.save(buf, format="JPEG", quality=78)
             jpeg = buf.getvalue()
         except Exception:  # noqa: BLE001
+            return b"", seq
+        with self._watch_cond:
+            if self._watch_seq == seq:
+                self._watch_jpeg = jpeg
+                self._watch_jpeg_seq = seq
+            return jpeg, seq
+
+    def push_watch_frame(self, raw: bytes, width: int, height: int, fmt: str = "RGBA",
+                         *, max_fps: float = 15.0, stride: int = 0) -> None:
+        """Queue a preview frame for LAN /watch viewers without blocking the Qt UI thread on JPEG encoding."""
+        if not self.watch_enabled:
             return
         with self._watch_cond:
-            self._watch_jpeg = jpeg
+            if self._watch_clients <= 0:
+                return
+            now = time.monotonic()
+            if max_fps > 0 and (now - self._watch_last_encode) < (1.0 / max_fps):
+                return
+            self._watch_last_encode = now
+            self._watch_pending_raw = (bytes(raw), int(width), int(height), str(fmt), int(stride))
             self._watch_seq += 1
             self._watch_cond.notify_all()
 

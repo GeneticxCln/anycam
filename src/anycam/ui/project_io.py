@@ -170,12 +170,20 @@ class ProjectIOMixin:
         except Exception as exc:  # noqa: BLE001
             self._status(f"Could not load {path}: {exc}")
             return False
+        if getattr(self, "recording", False) and hasattr(self, "toggle_record"):
+            self.toggle_record()
+        if (hasattr(self, "preview")
+                and getattr(self.preview, "edit_mode", "move") == "draw"
+                and hasattr(self, "toggle_draw")):
+            self.toggle_draw(False)
         was_running = self.engine is not None
         if was_running:
             self.stop_engine()
         # Reloading must never auto-publish a saved RTMP URL.
         self.live = False
-        if hasattr(self, "live_button"):
+        if hasattr(self, "_sync_live_buttons"):
+            self._sync_live_buttons()
+        elif hasattr(self, "live_button"):
             self.live_button.setText("Go Live")
         self.update_stream_status()
         self._close_screen_sessions()
@@ -309,7 +317,14 @@ class ProjectIOMixin:
             self._music_last_sig = ()
         self.preview.canvas_size = (self.project.output.canvas_w,
                                     self.project.output.canvas_h)
+        if not bool(self.project.audio.virtual_mic) and hasattr(self, "_finish_vmic_output"):
+            self._finish_vmic_output()
+        if (not bool(getattr(self.project.audio, "virtual_speaker", False))
+                and hasattr(self, "_finish_vspeaker_bus")):
+            self._finish_vspeaker_bus()
         self._sync_output_controls()
+        if hasattr(self, "_sync_live_buttons"):
+            self._sync_live_buttons()
         self._sync_editor_controls()
         repaired = (f" · repaired: {'; '.join(project.load_warnings[:2])}"
                     if project.load_warnings else "")

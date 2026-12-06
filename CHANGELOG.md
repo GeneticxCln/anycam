@@ -2,6 +2,23 @@
 
 All notable changes. Versions follow `pyproject.toml`; each `vX.Y.Z` tag publishes a GitHub Release.
 
+## 1.15.1 - 2026-12-06
+
+- **Crash, Deadlock & Data-Loss Elimination:**
+  - Moved GStreamer state changes and filter-slot pad relinks off streaming threads (`src/anycam/engine/audio.py`, `src/anycam/effects.py`), serialized live mic reconfiguration, and replaced async-signal-unsafe `preexec_fn` hooks with fork-safe process tracking and `atexit` cleanup (`vmic.py`, `vspeaker.py`, `tunnel.py`).
+  - Hardened continuous recording re-attach with IDR keyframe gating, DTS lock safety, and immediate UI error surfacing (`ENOSPC`/`EIO`); prevented V4L2 `EBUSY` on camera mode changes (`source_pool.py`); added `videorate` to 60 fps web layers; skipped unnecessary 4 s EOS waits on non-recording rebuilds; and hardened ONNX face/segmentation decoders, portrait RVM scaling, and inference-worker backoff.
+- **Audio/Video Sync, Glitch & Visual Fixes:**
+  - Cut cascaded audio mixer latency from 300 ms to 170 ms, clamped GStreamer gain, fixed instant master-monitor mute without slapback echo (`music.py`), filtered feedback monitor sources out of mic and virtual-speaker lists, and flushed stale FIR/delay tails on Voice FX stage re-enable (`voice_changer.py`).
+  - Added a 2 s keyframe-request cooldown and deeper RTMP audio buffers for multistreaming, fixed Kick AWS IVS detection and query-string `/` splitting (`streaming.py`), eliminated animated scene-switch pad flashes, carried blur regions across scene switches, and fixed Pillow RGBA alpha-hole blending in Callout Badges, Karaoke bars, and Millionaire audience polls.
+- **Latency, UI Responsiveness & Resource Usage:**
+  - Eliminated `pactl` spawning during Voice FX slider drags, cached FreeType font lookups (`overlay.py`), cached static procedural widget buffers (`procedural.py`), capped portrait particle canvas sizes, throttled karaoke sync polling to 4 Hz, moved LAN `/watch` JPEG encoding off the Qt UI thread (`phone/server.py`), deduplicated soundboard decode threads, and bounded health history.
+- **Remote Guests, Phone, Hardware & Security Hardening:**
+  - Fixed guest reconnect peer-ownership races, `firewall_hint()` API calls, RTCP PLI/FIR keyframe forwarding, H.264 constrained-baseline return caps, double WebRTC start / early ICE buffering / Safari autoplay (`guest.js`), stale `openLocalMedia` overlap, and phone camera-flip audio track replacement (`phone.js`).
+  - Made LAN TLS certificates Apple 397-day `SERVER_AUTH`-compliant (`phone/tls.py`), fixed quoted UFW detection & nftables fallthrough (`phone/firewall.py`), prevented RichText injection in guest labels, extended keyring protection to Instagram/token query parameters with locked-keyring short-circuiting (`credentials.py`), and hardened `crashguard.py` and oversized `ctl` requests.
+- **UI Consistency, Packaging & Regression Prevention:**
+  - Made layer duplication and live multistream destination edits hot-apply without canvas rebuilds, synced canvas/dock/scene/backdrop/bypass/reload state across the Studio UI, added `live` and `mic_enabled` to `anycam ctl`, and updated German translations (`de.json`) for all 24 Voice FX presets and 24 Soundboard pads.
+  - Updated Debian/Arch packaging dependencies (`pulseaudio-utils`, `python3-pyside6.qtquickwidgets`, `pipewire-pulse`, `cloudflared`, `libnotify`), verified `guests/static/*` assets in `release.yml`, isolated `i18n` state across tests, and added 14 targeted regression tests (`tests/test_stability_and_edge_cases.py`).
+
 ## 1.15.0 - 2026-12-05
 
 - **Studio Soundboard Acoustic Realism Overhaul & 24-Pad Expansion:**

@@ -13,24 +13,53 @@ guaranteed to terminate cleanly if AnyCam exits or crashes.
 
 from __future__ import annotations
 
-import ctypes
+import atexit
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
 
 _HTTPS_URL_RE = re.compile(r"https://[A-Za-z0-9._-]+\.(?:trycloudflare\.com|ts\.net)(?::\d+)?")
 
+_TUNNEL_PROCS_LOCK = threading.Lock()
+_TUNNEL_PROCS: set[subprocess.Popen] = set()
 
-def _set_pdeathsig() -> None:
-    """Ensure the child tunnel process receives SIGTERM if AnyCam exits."""
+
+def _track_tunnel(proc: subprocess.Popen) -> None:
+    with _TUNNEL_PROCS_LOCK:
+        _TUNNEL_PROCS.add(proc)
+
+
+def _terminate_tunnel(proc: subprocess.Popen | None, timeout: float = 3.0) -> None:
+    if proc is None:
+        return
+    with _TUNNEL_PROCS_LOCK:
+        _TUNNEL_PROCS.discard(proc)
     try:
-        libc = ctypes.CDLL("libc.so.6")
-        libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG = 1
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception:  # noqa: BLE001
         pass
+
+
+def _cleanup_all_tunnels() -> None:
+    with _TUNNEL_PROCS_LOCK:
+        procs = list(_TUNNEL_PROCS)
+        _TUNNEL_PROCS.clear()
+    for proc in procs:
+        _terminate_tunnel(proc, timeout=0.5)
+
+
+atexit.register(_cleanup_all_tunnels)
 
 
 def detect_free_tunnel_provider() -> str:
@@ -86,7 +115,8 @@ class FreePublicTunnel:
                 "--no-tls-verify",
             ]
         elif chosen == "tailscale":
-            cmd = ["tailscale", "funnel", "--https=443", f"https+insecure://{host_str}:{int(local_port)}"]
+            # Tailscale Funnel requires a loopback target rather than a LAN interface IP.
+            cmd = ["tailscale", "funnel", "--https=443", f"https+insecure://127.0.0.1:{int(local_port)}"]
         else:
             raise ValueError(f"unsupported tunnel provider: {chosen}")
 
@@ -102,8 +132,8 @@ class FreePublicTunnel:
                     stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1,
-                    preexec_fn=_set_pdeathsig,
                 )
+                _track_tunnel(proc)
             except OSError as exc:
                 self.error = f"could not launch {chosen}: {exc}"
                 raise RuntimeError(self.error) from exc
@@ -161,17 +191,21 @@ class FreePublicTunnel:
     def stop(self) -> None:
         with self._lock:
             proc, self._proc = self._proc, None
+            was_provider = self.provider
             self.public_url = ""
             self.provider = ""
-        if proc is not None:
+        _terminate_tunnel(proc, timeout=3.0)
+        if was_provider == "tailscale" and shutil.which("tailscale"):
             try:
-                proc.terminate()
-                proc.wait(timeout=3.0)
+                subprocess.run(
+                    ["tailscale", "funnel", "--https=443", "off"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3.0,
+                    check=False,
+                )
             except Exception:  # noqa: BLE001
-                try:
-                    proc.kill()
-                except Exception:  # noqa: BLE001
-                    pass
+                pass
 
 
 __all__ = ["FreePublicTunnel", "detect_free_tunnel_provider", "install_hint"]
