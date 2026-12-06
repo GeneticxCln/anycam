@@ -129,7 +129,7 @@ jobs:
               assert phone_server._static(name), f"missing phone static asset {name}"
           from anycam.guests import server as guests_server
           for name in ("guest.html", "guest.js", "guest.css"):
-              assert (guests_server.STATIC_DIR / name).is_file(), f"missing guest static asset {name}"
+              assert guests_server._load_static(name), f"missing guest static asset {name}"
           print("anycam", anycam.__version__, "-", about.release_line())
           PY
 

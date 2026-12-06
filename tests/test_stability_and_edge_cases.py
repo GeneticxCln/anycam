@@ -133,7 +133,9 @@ def test_phone_tls_certificate_apple_safari_compliant(tmp_path):
         from cryptography.x509.oid import ExtendedKeyUsageOID
 
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
-        delta = cert.not_valid_after_utc - cert.not_valid_before_utc
+        not_after = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after
+        not_before = getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before
+        delta = not_after - not_before
         assert delta.days <= 398
         eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
         assert ExtendedKeyUsageOID.SERVER_AUTH in eku

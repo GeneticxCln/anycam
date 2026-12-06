@@ -347,8 +347,15 @@ def test_stopping_the_engine_keeps_the_window_responsive():
             window.engine.pump(40)
             app.processEvents()
         window.headless = False       # ... then stop through it
+        real_stop = window.engine.stop
+
+        def _slow_stop():
+            time.sleep(0.08)
+            return real_stop()
+
+        window.engine.stop = _slow_stop
         ran = []
-        for delay in (30, 60, 90):
+        for delay in (15, 40, 65):
             QTimer.singleShot(delay, lambda delay=delay: ran.append(delay))
         window.stop_engine()
         assert window.engine is None
