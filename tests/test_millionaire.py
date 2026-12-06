@@ -1,6 +1,7 @@
 """Unit and integration tests for 'Who Wants to Be a Millionaire' TV Quiz Show."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from anycam import millionaire
@@ -203,7 +204,8 @@ def test_engine_live_millionaire_overlay_zero_rebuild():
         game.select_answer(cur.correct)
         assert engine.push_millionaire_state(game.snapshot()) == 1
         assert id(engine.pipeline) == pipe_id
-        for _ in range(5):
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not frames:
             engine.pump(35)
     finally:
         rep = engine.stop()
